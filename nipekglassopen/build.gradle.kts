@@ -71,6 +71,15 @@ publishing {
             afterEvaluate {
                 from(components["release"])
             }
+
+            pom {
+                licenses {
+                    license {
+                        name.set("Mozilla Public License Version 2.0")
+                        url.set("https://www.mozilla.org/en-US/MPL/2.0/")
+                    }
+                }
+            }
         }
     }
 }
