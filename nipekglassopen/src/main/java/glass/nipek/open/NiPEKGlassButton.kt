@@ -29,11 +29,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
+private val DefaultButtonShape = RoundedCornerShape(14.dp)
+private val DefaultButtonPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp)
+private val ButtonSpringSpec = spring<Float>(
+    dampingRatio = Spring.DampingRatioNoBouncy,
+    stiffness = Spring.StiffnessMedium
+)
+
 /**
  * Interactive NiPEK Glass button with tactile optical press physics.
  *
- * Pressing the button gently compresses the glass scale and dynamically modulates its optical
- * depth and specular light intensity while keeping button labels and icons crisp and legible.
+ * Uses a single spring-driven progress value to synchronize scale compression, optical depth
+ * response, and specular highlight intensity with minimal animation overhead.
  */
 @Composable
 fun NiPEKGlassButton(
@@ -45,7 +52,7 @@ fun NiPEKGlassButton(
     width: Dp = Dp.Unspecified,
     weight: Float = NiPEKGlassDefaults.WEIGHT,
     frost: Float = NiPEKGlassDefaults.FROST,
-    shape: Shape = RoundedCornerShape(14.dp),
+    shape: Shape = DefaultButtonShape,
     refraction: Float = NiPEKGlassDefaults.REFRACTION,
     depth: Float = NiPEKGlassDefaults.DEPTH,
     dispersion: Float = NiPEKGlassDefaults.DISPERSION,
@@ -55,27 +62,17 @@ fun NiPEKGlassButton(
     tint: Color = Color.Unspecified,
     contrastMode: NiPEKGlassContrast = NiPEKGlassContrast.Auto,
     contentColor: Color = Color.Unspecified,
-    contentPadding: PaddingValues = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+    contentPadding: PaddingValues = DefaultButtonPadding,
     interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
     content: @Composable RowScope.() -> Unit
 ) {
     val isPressed by interactionSource.collectIsPressedAsState()
 
-    val pressScale by animateFloatAsState(
-        targetValue = if (isPressed && enabled) 0.965f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "nipek_button_scale"
-    )
+    // Single spring simulation driving both GPU transform scale and optical surface modulation.
     val pressProgress by animateFloatAsState(
         targetValue = if (isPressed && enabled) 1f else 0f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "nipek_button_optics"
+        animationSpec = ButtonSpringSpec,
+        label = "nipek_button_press"
     )
 
     val dynamicIntensity = if (enabled) {
@@ -103,8 +100,9 @@ fun NiPEKGlassButton(
         Row(
             modifier = modifier
                 .graphicsLayer {
-                    scaleX = pressScale
-                    scaleY = pressScale
+                    val scale = 1f - 0.035f * pressProgress
+                    scaleX = scale
+                    scaleY = scale
                 }
                 .defaultMinSize(minHeight = 44.dp)
                 .nipekGlass(

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -20,7 +21,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalContentColor
@@ -50,6 +50,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 
+private val NavPillShape = RoundedCornerShape(percent = 50)
+private val NavBarPadding = PaddingValues(4.dp)
+private val NavHeightSpring = spring<Dp>(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow)
+private val NavIndicatorSpring = spring<Float>(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium)
+
 /**
  * Tab item definition for [NiPEKGlassNavigationBar].
  */
@@ -67,8 +72,6 @@ data class NiPEKGlassNavItem(
  *   matching `lightAngle` so the selected state stands out clearly in optical hierarchy.
  * - Layer 3 (Icons & Labels): Crisp, unblurred icons; expands on long-press + horizontal swipe to
  *   reveal labels and smoothly track the finger before snapping to the nearest tab.
- *
- * Supports up to 5 tabs per the NiPEK Design System Navigation Bar guidelines.
  */
 @Composable
 fun NiPEKGlassNavigationBar(
@@ -95,18 +98,17 @@ fun NiPEKGlassNavigationBar(
 
     val targetHeight by animateDpAsState(
         targetValue = if (isExpanded) expandedHeight else height,
-        animationSpec = spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow),
+        animationSpec = NavHeightSpring,
         label = "nipek_nav_height"
     )
     val animatedIndex by animateFloatAsState(
         targetValue = if (isExpanded) dragFraction else safeIndex.toFloat(),
-        animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium),
+        animationSpec = NavIndicatorSpring,
         label = "nipek_nav_indicator"
     )
 
     val contentColor = resolveNiPEKContentColor(Color.Unspecified, contrastMode)
     val density = LocalDensity.current
-    val pillShape = RoundedCornerShape(percent = 50)
 
     NiPEKGlassSurface(
         modifier = modifier.fillMaxWidth(),
@@ -115,10 +117,10 @@ fun NiPEKGlassNavigationBar(
         weight = weight,
         frost = baseFrost,
         lightAngle = lightAngle,
-        shape = pillShape,
+        shape = NavPillShape,
         contrastMode = contrastMode,
         contentColor = contentColor,
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(4.dp)
+        contentPadding = NavBarPadding
     ) {
         BoxWithConstraints(
             modifier = Modifier
@@ -152,7 +154,8 @@ fun NiPEKGlassNavigationBar(
             val slotWidthPx = with(density) { slotWidthDp.toPx() }
             val indicatorOffsetX = (animatedIndex * slotWidthPx).roundToInt()
 
-            // Layer 2: Active tab pill with higher Flost/Frost and identical lightAngle.
+            // Layer 2: Uses Modifier.offset (not draw-only translation) so onGloballyPositioned
+            // updates window coordinates on every frame for accurate background refraction.
             NiPEKGlassSurface(
                 modifier = Modifier
                     .offset { IntOffset(x = indicatorOffsetX, y = 0) }
@@ -162,7 +165,7 @@ fun NiPEKGlassNavigationBar(
                 weight = (weight * 1.25f).coerceAtMost(2.0f),
                 frost = activeFrost,
                 lightAngle = lightAngle,
-                shape = pillShape,
+                shape = NavPillShape,
                 contrastMode = contrastMode
             ) {}
 

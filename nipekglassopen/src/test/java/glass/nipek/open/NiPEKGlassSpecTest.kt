@@ -75,12 +75,27 @@ class NiPEKGlassSpecTest {
     }
 
     @Test
-    fun shaderEngineScalesBlurAndPaddingSafely() {
+    fun shaderEngineScalesBlurAndTightPaddingSafely() {
         val density = 3f
         assertEquals(0f, NiPEKGlassShaderEngine.frostToBlurRadiusPx(0f, density), 0.001f)
         assertTrue(NiPEKGlassShaderEngine.frostToBlurRadiusPx(12f, density) > 20f)
 
-        val pad = NiPEKGlassShaderEngine.computePaddingPx(NiPEKGlassSpec.Default, density)
-        assertTrue(pad in 16..220)
+        val padDefault = NiPEKGlassShaderEngine.computePaddingPx(NiPEKGlassSpec.Default, density)
+        assertTrue(padDefault in 16..160)
+
+        val padExtreme = NiPEKGlassShaderEngine.computePaddingPx(
+            NiPEKGlassSpec(frost = 200f, refraction = 200f, depth = 80f, splay = 50f),
+            density
+        )
+        assertEquals(160, padExtreme)
+    }
+
+    @Test
+    fun tintResolutionRequiresNoArrayAllocationOnScalarAccessors() {
+        val spec = NiPEKGlassSpec(tint = Color(0.2f, 0.4f, 0.6f, 1f), tintAlpha = 0.3f)
+        assertEquals(0.2f, NiPEKGlassShaderEngine.resolveTintRed(spec, isSystemDark = false), 0.001f)
+        assertEquals(0.4f, NiPEKGlassShaderEngine.resolveTintGreen(spec, isSystemDark = false), 0.001f)
+        assertEquals(0.6f, NiPEKGlassShaderEngine.resolveTintBlue(spec, isSystemDark = false), 0.001f)
+        assertEquals(0.3f, NiPEKGlassShaderEngine.resolveTintAlpha(spec, isSystemDark = false), 0.001f)
     }
 }

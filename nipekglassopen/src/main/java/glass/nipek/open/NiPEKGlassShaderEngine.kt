@@ -3,6 +3,8 @@ package glass.nipek.open
 import android.graphics.RenderEffect
 import android.graphics.RuntimeShader
 import android.graphics.Shader
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.Dp
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -11,13 +13,12 @@ import kotlin.math.sin
  * Hardware-accelerated optical rendering engine for NiPEK Glass built on Android AGSL [RuntimeShader]
  * and [RenderEffect].
  *
- * Combines:
- * 1. Background frost diffusion (`RenderEffect.createBlurEffect` driven by `frost`/`flost`)
- * 2. Shape-agnostic Rounded Box SDF geometry & surface normal estimation
- * 3. Convex + beveled edge refraction (`refraction`, `depth`, `splay`)
- * 4. Chromatic dispersion (`dispersion`) concentrated cleanly at refracting edges
- * 5. Directional specular rim lighting & subtle internal reflection (`lightAngle`, `lightIntensity`)
- * 6. Adaptive glass scattering veil & contrast preservation (`weight`, `tint`, `contrastMode`)
+ * Engineered for mobile GPU power efficiency:
+ * - Single-pass analytic Rounded Box SDF + exact normal gradient (no 5-tap finite differences)
+ * - CPU pre-packed optical uniforms (`uOpticsA`, `uOpticsB`) eliminating per-fragment scalar math
+ * - Interior fast-path bypassing bevel, Fresnel, and 3-tap dispersion when away from curved edges
+ * - FP16 (`half`) color blending & lighting with FP32 (`float`) geometry coordinates
+ * - Stateful [NiPEKGlassRenderCache] reusing compiled `BlurEffect` and `RenderEffect` instances
  */
 internal object NiPEKGlassShaderEngine {
 
@@ -27,39 +28,16 @@ internal object NiPEKGlassShaderEngine {
         uniform float2 uSize;
         uniform float2 uLayerSize;
         uniform float4 uCornerRadii; // (topRight, bottomRight, topLeft, bottomLeft)
-        uniform float uDensity;
         uniform float2 uLightDir;    // Normalized direction toward the light source
-        uniform float uLightIntensity;
-        uniform float uRefraction;
-        uniform float uDepth;
-        uniform float uDispersion;
-        uniform float uFrost;
-        uniform float uSplay;
-        uniform float uWeight;
+        uniform float4 uOpticsA;     // x=bezelWidth, y=refractScale, z=dispScale, w=intensity
+        uniform float4 uOpticsB;     // x=rimWidth, y=weightScale, z=edgeDarkenScale, w=domeScale
         uniform float4 uTintColor;   // rgb + target veil alpha in .a
-        uniform float uBorderWidthPx;
 
-        float sdRoundedBox(float2 p, float2 b, float4 r) {
-            r.xy = (p.x > 0.0) ? r.xy : r.zw;
-            r.x  = (p.y > 0.0) ? r.x  : r.y;
-            float2 q = abs(p) - b + r.x;
-            return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r.x;
-        }
-
-        float2 calcNormal(float2 p, float2 b, float4 r) {
-            float eps = 0.75;
-            float dx = sdRoundedBox(p + float2(eps, 0.0), b, r) - sdRoundedBox(p - float2(eps, 0.0), b, r);
-            float dy = sdRoundedBox(p + float2(0.0, eps), b, r) - sdRoundedBox(p - float2(0.0, eps), b, r);
-            float2 g = float2(dx, dy);
-            float len = length(g);
-            return len > 1e-4 ? g / len : float2(0.0, 0.0);
-        }
-
-        float3 sampleSafe(float2 coord) {
+        half3 sampleSafe(float2 coord) {
             float2 clamped = clamp(coord, float2(0.5), uLayerSize - float2(0.5));
             half4 s = background.eval(clamped);
-            float a = max(float(s.a), 1e-4);
-            return float3(s.rgb) / a;
+            half a = max(s.a, half(1e-4));
+            return s.rgb / a;
         }
 
         half4 main(float2 fragCoord) {
@@ -67,87 +45,92 @@ internal object NiPEKGlassShaderEngine {
             float2 center = uOrigin + halfSize;
             float2 p = fragCoord - center;
 
-            float d = sdRoundedBox(p, halfSize, uCornerRadii);
-            float aa = smoothstep(0.75, -0.75, d);
-            if (aa <= 0.001) {
+            // Analytic Rounded Box SDF + exact unit normal in a single pass.
+            float2 s = float2(p.x >= 0.0 ? 1.0 : -1.0, p.y >= 0.0 ? 1.0 : -1.0);
+            float2 r2 = (p.x > 0.0) ? uCornerRadii.xy : uCornerRadii.zw;
+            float rx = (p.y > 0.0) ? r2.x : r2.y;
+            float2 q = abs(p) - halfSize + rx;
+
+            float d;
+            float2 n2d;
+            if (q.x > 0.0 && q.y > 0.0) {
+                float l = length(q);
+                d = l - rx;
+                n2d = s * (q / max(l, 1e-4));
+            } else if (q.x > q.y) {
+                d = q.x - rx;
+                n2d = float2(s.x, 0.0);
+            } else {
+                d = q.y - rx;
+                n2d = float2(0.0, s.y);
+            }
+
+            half aa = half(smoothstep(0.75, -0.75, d));
+            if (aa <= half(0.001)) {
                 return half4(0.0);
             }
 
-            float minDim = min(uSize.x, uSize.y);
             float distFromEdge = max(0.0, -d);
+            float bezelWidth = uOpticsA.x;
+            float2 normPos = p / halfSize;
+            float radial2 = min(dot(normPos, normPos), 1.4);
 
-            // Physical bezel thickness driven by Depth, Weight, and Splay.
-            float splayExtra = max(0.0, uSplay) * 0.45 * uDensity;
-            float rawBevel = max(4.0, uDepth * 1.15 * (0.65 + 0.35 * uWeight)) * uDensity + splayExtra;
-            float bezelWidth = clamp(rawBevel, 3.0, minDim * 0.48);
+            // Subtle convex lens interior refraction (always continuous across the surface).
+            float2 baseOffset = -p * (uOpticsB.w * (1.0 - 0.35 * radial2));
+            half specularStrength = half(0.0);
+            half edgeDarken = half(0.0);
+            float dispAmount = uOpticsA.z * 0.025;
 
-            // Quarter-ellipse bezel curve: steep near perimeter, smoothly flat inward.
-            float t = clamp(distFromEdge / bezelWidth, 0.0, 1.0);
-            float oneMinusT = 1.0 - t;
-            float heightFactor = sqrt(max(0.0, 1.0 - oneMinusT * oneMinusT));
-            float bevelSlope = oneMinusT / max(0.22, heightFactor);
-            float bevelFade = smoothstep(1.0, 0.0, t);
+            // Bevel, edge refraction, Fresnel rim, and strong dispersion only run within the bevel band.
+            if (distFromEdge < bezelWidth) {
+                float t = distFromEdge / bezelWidth;
+                float oneMinusT = 1.0 - t;
+                float heightFactor = sqrt(max(0.0, 1.0 - oneMinusT * oneMinusT));
+                float bevelSlope = oneMinusT / max(0.22, heightFactor);
+                float bevelFade = smoothstep(1.0, 0.0, t);
 
-            float2 n2d = calcNormal(p, halfSize, uCornerRadii);
+                baseOffset -= n2d * (bevelSlope * bevelFade * uOpticsA.y);
+                dispAmount += uOpticsA.z * (0.22 * bevelFade * bevelSlope);
 
-            // Optical refraction strength (Depth + Refraction).
-            float depthScale = clamp(uDepth / 20.0, 0.0, 3.0);
-            float refractNorm = max(0.0, uRefraction) / 100.0;
-            float refractStrength = refractNorm * (0.45 + 0.55 * depthScale);
+                half rimAlign = half(dot(n2d, uLightDir));
+                half posDot = max(half(0.0), rimAlign);
+                half negDot = max(half(0.0), -rimAlign);
+                half primaryLobe = posDot * posDot;
+                half secondaryLobe = half(0.58) * pow(negDot, half(2.6));
+                half directionalRim = primaryLobe + secondaryLobe + half(0.14);
 
-            // 1) Bevel rim refraction (pulls surrounding light inward around curved edges)
-            float2 bevelOffset = -n2d * bevelSlope * bevelFade * (14.0 * refractStrength * uDensity);
+                half crispRim = half(smoothstep(uOpticsB.x, 0.0, distFromEdge));
+                half innerGlow = half(smoothstep(bezelWidth * 0.65, 0.0, distFromEdge)) * half(0.16);
 
-            // 2) Subtle convex lens interior refraction (creates continuous glass volume)
-            float2 normPos = p / max(halfSize, float2(1.0));
-            float radial2 = clamp(dot(normPos, normPos), 0.0, 1.4);
-            float2 domeOffset = -p * (0.042 * refractStrength * (1.0 - 0.35 * radial2));
+                specularStrength = (crispRim * half(0.52) + innerGlow) *
+                    directionalRim * half(uOpticsA.w) * half(uOpticsB.y);
 
-            float2 baseOffset = bevelOffset + domeOffset;
+                edgeDarken = half(smoothstep(uOpticsB.x * 1.5, 0.0, distFromEdge)) *
+                    (half(1.0) - max(primaryLobe, secondaryLobe)) * half(uOpticsB.z);
+            }
 
-            // Chromatic dispersion concentrated on curved refracting edges.
-            float dispNorm = max(0.0, uDispersion) / 100.0;
-            float dispAmount = dispNorm * (0.22 * bevelFade * bevelSlope + 0.025) * (0.7 + 0.3 * uWeight);
+            // Skip 3-tap RGB dispersion fetches when wavelength offset is sub-pixel (< 0.25 px).
+            half3 refracted;
+            float offsetMag2 = dot(baseOffset, baseOffset);
+            if (dispAmount > 0.002 && (dispAmount * dispAmount * offsetMag2) > 0.0625) {
+                half rCh = sampleSafe(fragCoord + baseOffset * (1.0 + dispAmount)).r;
+                half gCh = sampleSafe(fragCoord + baseOffset).g;
+                half bCh = sampleSafe(fragCoord + baseOffset * (1.0 - dispAmount)).b;
+                refracted = half3(rCh, gCh, bCh);
+            } else {
+                refracted = sampleSafe(fragCoord + baseOffset);
+            }
 
-            float2 coordR = fragCoord + baseOffset * (1.0 + dispAmount);
-            float2 coordG = fragCoord + baseOffset;
-            float2 coordB = fragCoord + baseOffset * (1.0 - dispAmount);
+            half faceDot = half(dot(normPos, uLightDir));
+            half3 glassBody = refracted + half3(half(0.045) * faceDot * half(uOpticsA.w));
+            glassBody = mix(glassBody, half3(uTintColor.rgb), half(uTintColor.a));
 
-            float rCh = sampleSafe(coordR).r;
-            float gCh = sampleSafe(coordG).g;
-            float bCh = sampleSafe(coordB).b;
-            float3 refracted = float3(rCh, gCh, bCh);
-
-            // Directional lighting along Light angle (-45 deg default -> top-left in Figma coords).
-            float intensity = clamp(uLightIntensity / 100.0, 0.0, 2.0);
-            float faceDot = dot(normPos, uLightDir);
-
-            // Subtle directional ambient sheen across the glass surface.
-            float3 glassBody = refracted + float3(0.045 * faceDot * intensity);
-
-            // Adaptive translucent scattering veil (keeps background visible, prevents flat solid fill).
-            float veilAlpha = clamp(uTintColor.a, 0.0, 0.65);
-            glassBody = mix(glassBody, uTintColor.rgb, veilAlpha);
-
-            // Directional Fresnel & specular rim highlights (front-facing + opposing internal reflection).
-            float rimAlign = dot(n2d, uLightDir);
-            float primaryLobe = pow(max(0.0, rimAlign), 2.0);
-            float secondaryLobe = 0.58 * pow(max(0.0, -rimAlign), 2.6);
-            float ambientRim = 0.14;
-            float directionalRim = primaryLobe + secondaryLobe + ambientRim;
-
-            float rimWidth = max(1.0, uBorderWidthPx);
-            float crispRim = smoothstep(rimWidth * 1.45, 0.0, distFromEdge);
-            float innerGlow = smoothstep(bezelWidth * 0.65, 0.0, distFromEdge) * 0.16;
-
-            float specularStrength = (crispRim * 0.52 + innerGlow) * directionalRim * intensity * (0.7 + 0.3 * uWeight);
-
-            // Subtle edge shadow opposite/perpendicular to light for physical depth without heavy drop shadows.
-            float edgeDarken = smoothstep(rimWidth * 2.2, 0.0, distFromEdge) *
-                (1.0 - max(primaryLobe, secondaryLobe)) * 0.06 * intensity * clamp(depthScale, 0.2, 1.5);
-
-            float3 finalRgb = clamp(glassBody + float3(specularStrength) - float3(edgeDarken), 0.0, 1.0);
-            return half4(half3(finalRgb) * aa, aa);
+            half3 finalRgb = clamp(
+                glassBody + half3(specularStrength) - half3(edgeDarken),
+                half(0.0),
+                half(1.0)
+            );
+            return half4(finalRgb * aa, aa);
         }
     """
 
@@ -159,11 +142,14 @@ internal object NiPEKGlassShaderEngine {
      */
     fun computePaddingPx(spec: NiPEKGlassSpec, density: Float): Int {
         val blurPx = frostToBlurRadiusPx(spec.frost, density)
+        val depthScale = (spec.depth.coerceAtLeast(0f) / 20f).coerceAtMost(3f)
         val refractPx = (spec.refraction.coerceAtLeast(0f) / 100f) *
-            (0.45f + 0.55f * (spec.depth.coerceAtLeast(0f) / 20f).coerceAtMost(3f)) *
-            18f * density
+            (0.45f + 0.55f * depthScale) * 18f * density
         val splayPx = spec.splay.coerceAtLeast(0f) * 0.5f * density
-        return (blurPx * 1.5f + refractPx + splayPx + 12f * density).toInt().coerceIn(16, 220)
+        val effectiveBlurMargin = blurPx.coerceAtMost(64f * density)
+        return (effectiveBlurMargin + refractPx + splayPx + 8f * density)
+            .toInt()
+            .coerceIn(16, 160)
     }
 
     fun frostToBlurRadiusPx(frost: Float, density: Float): Float {
@@ -171,40 +157,44 @@ internal object NiPEKGlassShaderEngine {
         return (frost.coerceAtLeast(0f) * 0.85f * density).coerceIn(0f, 180f)
     }
 
-    fun resolveTintAndAlpha(
-        spec: NiPEKGlassSpec,
-        isSystemDark: Boolean
-    ): FloatArray {
-        val hasCustomTint = spec.tint != androidx.compose.ui.graphics.Color.Unspecified
-        val baseColor = when {
-            hasCustomTint -> spec.tint
-            spec.contrastMode == NiPEKGlassContrast.Dark -> androidx.compose.ui.graphics.Color(0xFF141821)
-            spec.contrastMode == NiPEKGlassContrast.Light -> androidx.compose.ui.graphics.Color.White
-            spec.contrastMode == NiPEKGlassContrast.Neutral -> androidx.compose.ui.graphics.Color.White
-            isSystemDark -> androidx.compose.ui.graphics.Color(0xFFEAF0FA)
-            else -> androidx.compose.ui.graphics.Color.White
-        }
+    fun resolveTintRed(spec: NiPEKGlassSpec, isSystemDark: Boolean): Float =
+        resolveBaseTintColor(spec, isSystemDark).red
 
-        val alpha = if (!spec.tintAlpha.isNaN()) {
-            spec.tintAlpha.coerceIn(0f, 0.65f)
-        } else {
-            val baseVeil = when (spec.contrastMode) {
-                NiPEKGlassContrast.Neutral -> 0.08f
-                NiPEKGlassContrast.Dark -> 0.22f
-                NiPEKGlassContrast.Light -> 0.22f
-                NiPEKGlassContrast.Auto -> if (isSystemDark) 0.16f else 0.22f
-            }
-            val frostFactor = ((spec.frost.coerceAtLeast(0f) / 40f).coerceIn(0f, 1.2f)) * 0.08f
-            val weightFactor = (spec.weight.coerceIn(0.2f, 2.5f) - 1.0f) * 0.06f
-            (baseVeil + frostFactor + weightFactor).coerceIn(0.04f, 0.55f)
-        }
+    fun resolveTintGreen(spec: NiPEKGlassSpec, isSystemDark: Boolean): Float =
+        resolveBaseTintColor(spec, isSystemDark).green
 
-        return floatArrayOf(baseColor.red, baseColor.green, baseColor.blue, alpha)
+    fun resolveTintBlue(spec: NiPEKGlassSpec, isSystemDark: Boolean): Float =
+        resolveBaseTintColor(spec, isSystemDark).blue
+
+    fun resolveTintAlpha(spec: NiPEKGlassSpec, isSystemDark: Boolean): Float {
+        if (!spec.tintAlpha.isNaN()) {
+            return spec.tintAlpha.coerceIn(0f, 0.65f)
+        }
+        val baseVeil = when (spec.contrastMode) {
+            NiPEKGlassContrast.Neutral -> 0.08f
+            NiPEKGlassContrast.Dark -> 0.22f
+            NiPEKGlassContrast.Light -> 0.22f
+            NiPEKGlassContrast.Auto -> if (isSystemDark) 0.16f else 0.22f
+        }
+        val frostFactor = ((spec.frost.coerceAtLeast(0f) / 40f).coerceIn(0f, 1.2f)) * 0.08f
+        val weightFactor = (spec.weight.coerceIn(0.2f, 2.5f) - 1.0f) * 0.06f
+        return (baseVeil + frostFactor + weightFactor).coerceIn(0.04f, 0.55f)
     }
 
-    /**
-     * Builds or updates the combined [RenderEffect] (`BlurEffect` -> AGSL `RuntimeShaderEffect`).
-     */
+    private fun resolveBaseTintColor(spec: NiPEKGlassSpec, isSystemDark: Boolean): Color {
+        if (spec.tint != Color.Unspecified) return spec.tint
+        return when (spec.contrastMode) {
+            NiPEKGlassContrast.Dark -> Color(0xFF141821)
+            NiPEKGlassContrast.Light, NiPEKGlassContrast.Neutral -> Color.White
+            NiPEKGlassContrast.Auto -> if (isSystemDark) Color(0xFFEAF0FA) else Color.White
+        }
+    }
+
+    fun resolveTintAndAlpha(spec: NiPEKGlassSpec, isSystemDark: Boolean): FloatArray {
+        val c = resolveBaseTintColor(spec, isSystemDark)
+        return floatArrayOf(c.red, c.green, c.blue, resolveTintAlpha(spec, isSystemDark))
+    }
+
     fun buildRenderEffect(
         shader: RuntimeShader,
         spec: NiPEKGlassSpec,
@@ -216,19 +206,38 @@ internal object NiPEKGlassShaderEngine {
         layerHeightPx: Float,
         cornerRadii: NiPEKCornerRadiiPx,
         density: Float,
-        isSystemDark: Boolean
+        isSystemDark: Boolean,
+        cachedBlurEffect: RenderEffect? = null
     ): RenderEffect {
-        // Figma dial: 0° = top (0, -1), -45° = top-left (-0.707, -0.707).
         val rad = spec.lightAngle * (PI.toFloat() / 180f)
         val lightDirX = sin(rad)
         val lightDirY = -cos(rad)
 
-        val tintRgba = resolveTintAndAlpha(spec, isSystemDark)
-        val borderWidthPx = if (spec.specularBorderWidth != androidx.compose.ui.unit.Dp.Unspecified) {
+        val minDim = minOf(widthPx, heightPx).coerceAtLeast(2f)
+        val splayExtra = spec.splay.coerceAtLeast(0f) * 0.45f * density
+        val rawBevel = maxOf(4f, spec.depth * 1.15f * (0.65f + 0.35f * spec.weight)) * density + splayExtra
+        val bezelWidth = rawBevel.coerceIn(3f, minDim * 0.48f)
+
+        val depthScale = (spec.depth / 20f).coerceIn(0f, 3f)
+        val refractNorm = spec.refraction.coerceAtLeast(0f) / 100f
+        val refractStrength = refractNorm * (0.45f + 0.55f * depthScale)
+        val refractScale = 14f * refractStrength * density
+        val domeScale = 0.042f * refractStrength
+
+        val weightScale = 0.7f + 0.3f * spec.weight
+        val dispScale = (spec.dispersion.coerceAtLeast(0f) / 100f) * weightScale
+        val intensity = (spec.lightIntensity / 100f).coerceIn(0f, 2f)
+
+        val borderWidthPx = if (spec.specularBorderWidth != Dp.Unspecified) {
             (spec.specularBorderWidth.value * density).coerceAtLeast(0.5f)
         } else {
-            (1.1f * (0.65f + 0.35f * spec.weight) * (0.75f + 0.25f * (spec.depth / 20f).coerceIn(0.2f, 2.5f))) * density
+            (1.1f * (0.65f + 0.35f * spec.weight) * (0.75f + 0.25f * depthScale.coerceIn(0.2f, 2.5f))) * density
         }
+        val rimWidth = maxOf(1f, borderWidthPx) * 1.45f
+        val edgeDarkenScale = 0.06f * intensity * depthScale.coerceIn(0.2f, 1.5f)
+
+        val tintColor = resolveBaseTintColor(spec, isSystemDark)
+        val tintAlpha = resolveTintAlpha(spec, isSystemDark).coerceIn(0f, 0.65f)
 
         shader.setFloatUniform("uOrigin", originX, originY)
         shader.setFloatUniform("uSize", widthPx, heightPx)
@@ -240,23 +249,16 @@ internal object NiPEKGlassShaderEngine {
             cornerRadii.topLeft,
             cornerRadii.bottomLeft
         )
-        shader.setFloatUniform("uDensity", density)
         shader.setFloatUniform("uLightDir", lightDirX, lightDirY)
-        shader.setFloatUniform("uLightIntensity", spec.lightIntensity)
-        shader.setFloatUniform("uRefraction", spec.refraction)
-        shader.setFloatUniform("uDepth", spec.depth)
-        shader.setFloatUniform("uDispersion", spec.dispersion)
-        shader.setFloatUniform("uFrost", spec.frost)
-        shader.setFloatUniform("uSplay", spec.splay)
-        shader.setFloatUniform("uWeight", spec.weight)
-        shader.setFloatUniform("uTintColor", tintRgba[0], tintRgba[1], tintRgba[2], tintRgba[3])
-        shader.setFloatUniform("uBorderWidthPx", borderWidthPx)
+        shader.setFloatUniform("uOpticsA", bezelWidth, refractScale, dispScale, intensity)
+        shader.setFloatUniform("uOpticsB", rimWidth, weightScale, edgeDarkenScale, domeScale)
+        shader.setFloatUniform("uTintColor", tintColor.red, tintColor.green, tintColor.blue, tintAlpha)
 
         val shaderEffect = RenderEffect.createRuntimeShaderEffect(shader, "background")
         val blurRadiusPx = frostToBlurRadiusPx(spec.frost, density)
 
         return if (blurRadiusPx >= 0.5f) {
-            val blurEffect = RenderEffect.createBlurEffect(
+            val blurEffect = cachedBlurEffect ?: RenderEffect.createBlurEffect(
                 blurRadiusPx,
                 blurRadiusPx,
                 Shader.TileMode.CLAMP
@@ -265,5 +267,134 @@ internal object NiPEKGlassShaderEngine {
         } else {
             shaderEffect
         }
+    }
+}
+
+/**
+ * Per-element render cache avoiding redundant `BlurEffect` and `RenderEffect` allocations
+ * across unchanged frames, scroll movements, and optical animations.
+ */
+internal class NiPEKGlassRenderCache {
+    val shader: RuntimeShader = NiPEKGlassShaderEngine.createShader()
+
+    private var cachedBlurRadiusPx: Float = -1f
+    private var cachedBlurEffect: RenderEffect? = null
+
+    private var lastSpec: NiPEKGlassSpec? = null
+    private var lastOriginX: Float = Float.NaN
+    private var lastOriginY: Float = Float.NaN
+    private var lastWidthPx: Float = Float.NaN
+    private var lastHeightPx: Float = Float.NaN
+    private var lastLayerW: Float = Float.NaN
+    private var lastLayerH: Float = Float.NaN
+    private var lastRadii: NiPEKCornerRadiiPx? = null
+    private var lastDensity: Float = Float.NaN
+    private var lastIsDark: Boolean = false
+    private var cachedEffect: RenderEffect? = null
+    private var cachedComposeEffect: androidx.compose.ui.graphics.RenderEffect? = null
+
+    fun getOrBuildPlatformEffect(
+        spec: NiPEKGlassSpec,
+        originX: Float,
+        originY: Float,
+        widthPx: Float,
+        heightPx: Float,
+        layerWidthPx: Float,
+        layerHeightPx: Float,
+        cornerRadii: NiPEKCornerRadiiPx,
+        density: Float,
+        isSystemDark: Boolean
+    ): RenderEffect {
+        val current = cachedEffect
+        if (current != null &&
+            lastSpec == spec &&
+            lastOriginX == originX &&
+            lastOriginY == originY &&
+            lastWidthPx == widthPx &&
+            lastHeightPx == heightPx &&
+            lastLayerW == layerWidthPx &&
+            lastLayerH == layerHeightPx &&
+            lastRadii == cornerRadii &&
+            lastDensity == density &&
+            lastIsDark == isSystemDark
+        ) {
+            return current
+        }
+
+        val blurRadiusPx = NiPEKGlassShaderEngine.frostToBlurRadiusPx(spec.frost, density)
+        val blur = if (blurRadiusPx >= 0.5f) {
+            if (cachedBlurEffect != null && kotlin.math.abs(cachedBlurRadiusPx - blurRadiusPx) < 0.05f) {
+                cachedBlurEffect
+            } else {
+                RenderEffect.createBlurEffect(blurRadiusPx, blurRadiusPx, Shader.TileMode.CLAMP).also {
+                    cachedBlurRadiusPx = blurRadiusPx
+                    cachedBlurEffect = it
+                }
+            }
+        } else {
+            null
+        }
+
+        val built = NiPEKGlassShaderEngine.buildRenderEffect(
+            shader = shader,
+            spec = spec,
+            originX = originX,
+            originY = originY,
+            widthPx = widthPx,
+            heightPx = heightPx,
+            layerWidthPx = layerWidthPx,
+            layerHeightPx = layerHeightPx,
+            cornerRadii = cornerRadii,
+            density = density,
+            isSystemDark = isSystemDark,
+            cachedBlurEffect = blur
+        )
+
+        lastSpec = spec
+        lastOriginX = originX
+        lastOriginY = originY
+        lastWidthPx = widthPx
+        lastHeightPx = heightPx
+        lastLayerW = layerWidthPx
+        lastLayerH = layerHeightPx
+        lastRadii = cornerRadii
+        lastDensity = density
+        lastIsDark = isSystemDark
+        cachedEffect = built
+        cachedComposeEffect = null
+        return built
+    }
+
+    fun getOrBuildComposeEffect(
+        spec: NiPEKGlassSpec,
+        originX: Float,
+        originY: Float,
+        widthPx: Float,
+        heightPx: Float,
+        layerWidthPx: Float,
+        layerHeightPx: Float,
+        cornerRadii: NiPEKCornerRadiiPx,
+        density: Float,
+        isSystemDark: Boolean,
+        asCompose: (RenderEffect) -> androidx.compose.ui.graphics.RenderEffect
+    ): androidx.compose.ui.graphics.RenderEffect {
+        val prevPlatform = cachedEffect
+        val nextPlatform = getOrBuildPlatformEffect(
+            spec = spec,
+            originX = originX,
+            originY = originY,
+            widthPx = widthPx,
+            heightPx = heightPx,
+            layerWidthPx = layerWidthPx,
+            layerHeightPx = layerHeightPx,
+            cornerRadii = cornerRadii,
+            density = density,
+            isSystemDark = isSystemDark
+        )
+        val existingCompose = cachedComposeEffect
+        if (existingCompose != null && prevPlatform === nextPlatform) {
+            return existingCompose
+        }
+        return asCompose(nextPlatform).also { cachedComposeEffect = it }
     }
 }

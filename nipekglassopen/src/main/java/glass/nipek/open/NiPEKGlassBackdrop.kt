@@ -13,13 +13,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.GlobalPositionAwareModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.unit.IntSize
 
 /**
@@ -71,28 +75,58 @@ fun rememberNiPEKGlassState(): NiPEKGlassState {
 /**
  * Marks this composable as the optical background source for NiPEK Glass surfaces referencing [state].
  */
-fun Modifier.nipekGlassSource(state: NiPEKGlassState): Modifier = this
-    .onGloballyPositioned { coords ->
-        state.sourcePositionInWindow = coords.positionInWindow()
-        state.sourceSize = coords.size
+fun Modifier.nipekGlassSource(state: NiPEKGlassState): Modifier =
+    this then NiPEKGlassSourceElement(state)
+
+private data class NiPEKGlassSourceElement(
+    val state: NiPEKGlassState
+) : ModifierNodeElement<NiPEKGlassSourceNode>() {
+    override fun create(): NiPEKGlassSourceNode = NiPEKGlassSourceNode(state)
+    override fun update(node: NiPEKGlassSourceNode) {
+        node.state = state
     }
-    .drawWithContent {
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "nipekGlassSource"
+        properties["state"] = state
+    }
+}
+
+private class NiPEKGlassSourceNode(
+    var state: NiPEKGlassState
+) : Modifier.Node(), DrawModifierNode, GlobalPositionAwareModifierNode {
+
+    override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
+        val pos = coordinates.positionInWindow()
+        if (state.sourcePositionInWindow != pos) {
+            state.sourcePositionInWindow = pos
+        }
+        val size = coordinates.size
+        if (state.sourceSize != size) {
+            state.sourceSize = size
+        }
+    }
+
+    override fun ContentDrawScope.draw() {
         if (state.isRecordingSource) {
             drawContent()
-            return@drawWithContent
+            return
         }
         state.isRecordingSource = true
         try {
             state.sourceLayer.record {
-                this@drawWithContent.drawContent()
+                this@draw.drawContent()
             }
-            state.hasRecordedFrame = true
+            if (!state.hasRecordedFrame) {
+                state.hasRecordedFrame = true
+            }
         } finally {
             state.isRecordingSource = false
         }
         drawLayer(state.sourceLayer)
         state.markSourceUpdated()
     }
+}
 
 /**
  * Provides [state] and [defaultSpec] to all descendant composables via [LocalNiPEKGlassState] and
@@ -114,17 +148,6 @@ fun NiPEKGlassProvider(
 /**
  * Convenient container that captures [background] into a shared [NiPEKGlassState] and renders
  * [content] above it with [LocalNiPEKGlassState] automatically provided.
- *
- * Developers can build complete NiPEK Glass screens in a few lines:
- * ```kotlin
- * NiPEKGlassBackdrop(
- *     background = { MyWallpaperOrGradient() }
- * ) {
- *     NiPEKGlassButton(onClick = {}, height = 52.dp, frost = 12f) {
- *         Text("Continue")
- *     }
- * }
- * ```
  */
 @Composable
 fun NiPEKGlassBackdrop(
