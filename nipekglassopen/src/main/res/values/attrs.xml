@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <declare-styleable name="NiPEKGlassLayout">
+        <attr name="nipekFrost" format="float" />
+        <attr name="nipekWeight" format="float" />
+        <attr name="nipekRefraction" format="float" />
+        <attr name="nipekDepth" format="float" />
+        <attr name="nipekDispersion" format="float" />
+        <attr name="nipekLightAngle" format="float" />
+        <attr name="nipekLightIntensity" format="float" />
+        <attr name="nipekSplay" format="float" />
+        <attr name="nipekCornerRadius" format="dimension" />
+        <attr name="nipekPillShape" format="boolean" />
+        <attr name="nipekTintColor" format="color" />
+    </declare-styleable>
+</resources>
