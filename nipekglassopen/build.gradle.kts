@@ -4,8 +4,11 @@ plugins {
     `maven-publish`
 }
 
-group = "glass.nipek.open"
-version = "1.0.0"
+val isJitPackBuild = providers.environmentVariable("JITPACK").orNull == "true"
+val repositoryUrl = "https://github.com/naoki-deva/NiPEKGlassOpen"
+
+group = if (isJitPackBuild) providers.environmentVariable("GROUP").get() else "glass.nipek.open"
+version = if (isJitPackBuild) providers.environmentVariable("VERSION").get() else "1.0.0"
 
 android {
     namespace = "glass.nipek.open"
@@ -59,25 +62,31 @@ dependencies {
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
+    androidTestImplementation(libs.androidx.compose.ui.test.junit4)
 }
 
 publishing {
     publications {
         register<MavenPublication>("release") {
-            groupId = "glass.nipek.open"
-            artifactId = "nipek-glass-open"
-            version = "1.0.0"
+            artifactId = if (isJitPackBuild) providers.environmentVariable("ARTIFACT").get() else "nipek-glass-open"
 
             afterEvaluate {
                 from(components["release"])
             }
 
             pom {
+                name.set("NiPEK Glass Open")
+                description.set("NiPEK Glass optical material for Jetpack Compose and Android Views.")
+                url.set(repositoryUrl)
                 licenses {
                     license {
                         name.set("Mozilla Public License Version 2.0")
                         url.set("https://www.mozilla.org/en-US/MPL/2.0/")
                     }
+                }
+                scm {
+                    url.set(repositoryUrl)
+                    connection.set("scm:git:$repositoryUrl.git")
                 }
             }
         }

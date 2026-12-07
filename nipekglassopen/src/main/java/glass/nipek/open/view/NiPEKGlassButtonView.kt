@@ -5,8 +5,9 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
 import android.util.AttributeSet
-import android.view.MotionEvent
+import android.widget.Button
 import android.view.animation.DecelerateInterpolator
+import glass.nipek.open.NiPEKGlassSpec
 
 /**
  * Interactive NiPEK Glass button container for Android View / XML layouts.
@@ -19,72 +20,70 @@ class NiPEKGlassButtonView @JvmOverloads constructor(
     defStyleAttr: Int = 0
 ) : NiPEKGlassLayout(context, attrs, defStyleAttr) {
 
-    private var restingIntensity: Float = spec.lightIntensity
-    private var restingDepth: Float = spec.depth
-    private var isPressAnimating: Boolean = false
     private var pressAnimator: ValueAnimator? = null
+    private var pressProgress = 0f
+    private var pressTarget = 0f
+    private var restingScaleX = 1f
+    private var restingScaleY = 1f
 
     init {
         isClickable = true
         isFocusable = true
-        restingIntensity = spec.lightIntensity
-        restingDepth = spec.depth
     }
 
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (!isEnabled) return super.onTouchEvent(event)
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                if (!isPressAnimating) {
-                    restingIntensity = spec.lightIntensity
-                    restingDepth = spec.depth
-                }
-                animatePress(pressed = true)
-            }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                animatePress(pressed = false)
-            }
+    override fun getAccessibilityClassName(): CharSequence = Button::class.java.name
+
+    override val renderingSpec: NiPEKGlassSpec
+        get() {
+            val base = super.renderingSpec
+            return if (pressProgress == 0f) base else base.copy(
+                lightIntensity = base.lightIntensity + 18f * pressProgress,
+                depth = (base.depth * (1f - 0.15f * pressProgress)).coerceAtLeast(0f)
+            )
         }
-        return super.onTouchEvent(event)
+
+    override fun drawableStateChanged() {
+        super.drawableStateChanged()
+        if (isAttachedToWindow) {
+            animatePress(isEnabled && isPressed)
+        }
     }
 
     private fun animatePress(pressed: Boolean) {
+        val target = if (pressed) 1f else 0f
+        if (pressAnimator != null && pressTarget == target) return
         pressAnimator?.cancel()
-        isPressAnimating = true
-        var wasCancelled = false
-        val startProgress = ((1f - scaleX) / 0.035f).coerceIn(0f, 1f)
-        val targetProgress = if (pressed) 1f else 0f
-        pressAnimator = ValueAnimator.ofFloat(startProgress, targetProgress).apply {
+        if (pressProgress == target) return
+
+        if (pressProgress == 0f) {
+            restingScaleX = scaleX
+            restingScaleY = scaleY
+        }
+        pressTarget = target
+        pressAnimator = ValueAnimator.ofFloat(pressProgress, target).apply {
             duration = if (pressed) 110L else 180L
             interpolator = DecelerateInterpolator()
-            addUpdateListener { anim ->
-                val p = anim.animatedValue as Float
-                val s = 1f - 0.035f * p
-                scaleX = s
-                scaleY = s
-                spec = spec.copy(
-                    lightIntensity = restingIntensity + 18f * p,
-                    depth = (restingDepth * (1f - 0.15f * p)).coerceAtLeast(0f)
-                )
-            }
+            addUpdateListener { animator -> applyPressProgress(animator.animatedValue as Float) }
             addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationCancel(animation: Animator) {
-                    wasCancelled = true
-                }
-
                 override fun onAnimationEnd(animation: Animator) {
-                    if (!wasCancelled && !pressed) {
-                        isPressAnimating = false
-                    }
+                    pressAnimator = null
                 }
             })
-            start()
         }
+        pressAnimator?.start()
+    }
+
+    private fun applyPressProgress(progress: Float) {
+        pressProgress = progress
+        val scale = 1f - 0.035f * progress
+        scaleX = restingScaleX * scale
+        scaleY = restingScaleY * scale
+        invalidate()
     }
 
     override fun onDetachedFromWindow() {
         pressAnimator?.cancel()
-        isPressAnimating = false
+        if (pressProgress != 0f) applyPressProgress(0f)
         super.onDetachedFromWindow()
     }
 }

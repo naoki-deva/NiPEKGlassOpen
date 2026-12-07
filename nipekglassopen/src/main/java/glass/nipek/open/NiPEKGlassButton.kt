@@ -2,21 +2,28 @@ package glass.nipek.open
 
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -24,15 +31,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
-private val DefaultButtonShape = RoundedCornerShape(14.dp)
-private val DefaultButtonPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp)
-private val ButtonSpringSpec = spring<Float>(
-    dampingRatio = Spring.DampingRatioNoBouncy,
+internal val DefaultButtonPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp)
+private val ButtonPressSpring = spring<Float>(stiffness = Spring.StiffnessMedium)
+private val ButtonReleaseSpring = spring<Float>(
+    dampingRatio = Spring.DampingRatioLowBouncy,
     stiffness = Spring.StiffnessMedium
 )
 
@@ -52,7 +63,7 @@ fun NiPEKGlassButton(
     width: Dp = Dp.Unspecified,
     weight: Float = NiPEKGlassDefaults.WEIGHT,
     frost: Float = NiPEKGlassDefaults.FROST,
-    shape: Shape = DefaultButtonShape,
+    shape: Shape = CircleShape,
     refraction: Float = NiPEKGlassDefaults.REFRACTION,
     depth: Float = NiPEKGlassDefaults.DEPTH,
     dispersion: Float = NiPEKGlassDefaults.DISPERSION,
@@ -66,72 +77,219 @@ fun NiPEKGlassButton(
     interactionSource: MutableInteractionSource = remember { MutableInteractionSource() },
     content: @Composable RowScope.() -> Unit
 ) {
-    val isPressed by interactionSource.collectIsPressedAsState()
+    NiPEKGlassButton(
+        spec = NiPEKGlassSpec(
+            lightAngle = lightAngle,
+            lightIntensity = lightIntensity,
+            refraction = refraction,
+            depth = depth,
+            dispersion = dispersion,
+            frost = frost,
+            splay = splay,
+            weight = weight,
+            tint = tint,
+            contrastMode = contrastMode
+        ),
+        onClick = onClick,
+        modifier = modifier,
+        enabled = enabled,
+        state = state,
+        height = height,
+        width = width,
+        shape = shape,
+        contentColor = contentColor,
+        contentPadding = contentPadding,
+        interactionSource = interactionSource,
+        content = content
+    )
+}
 
-    // Single spring simulation driving both GPU transform scale and optical surface modulation.
-    val pressProgress by animateFloatAsState(
-        targetValue = if (isPressed && enabled) 1f else 0f,
-        animationSpec = ButtonSpringSpec,
+/** A labelled glass button with an optional icon. Loading preserves the label and blocks clicks. */
+@Composable
+fun NiPEKGlassButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    loading: Boolean = false,
+    spec: NiPEKGlassSpec = LocalNiPEKGlassSpec.current,
+    state: NiPEKGlassState? = null,
+    height: Dp = 48.dp,
+    width: Dp = Dp.Unspecified,
+    shape: Shape = CircleShape,
+    contentColor: Color = Color.Unspecified,
+    contentPadding: PaddingValues = DefaultButtonPadding,
+    pressedScale: Float = 1.2f,
+    reduceMotion: Boolean = false,
+    leadingIcon: (@Composable () -> Unit)? = null
+) {
+    NiPEKGlassButton(
+        spec = spec,
+        onClick = onClick,
+        modifier = modifier,
+        enabled = enabled,
+        loading = loading,
+        state = state,
+        height = height,
+        width = width,
+        shape = shape,
+        contentColor = contentColor,
+        contentPadding = contentPadding,
+        pressedScale = pressedScale,
+        reduceMotion = reduceMotion
+    ) {
+        if (!loading) leadingIcon?.invoke()
+        Text(text)
+    }
+}
+
+/**
+ * Glass button with a custom content slot and a complete optical [spec].
+ * [height] sets the minimum visual height, allowing the content to grow with the font scale.
+ * [pressedScale] controls the visual enlargement while preserving the layout and touch target.
+ */
+@Composable
+fun NiPEKGlassButton(
+    spec: NiPEKGlassSpec,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    loading: Boolean = false,
+    state: NiPEKGlassState? = null,
+    height: Dp = 48.dp,
+    width: Dp = Dp.Unspecified,
+    shape: Shape = CircleShape,
+    contentColor: Color = Color.Unspecified,
+    contentPadding: PaddingValues = DefaultButtonPadding,
+    pressedScale: Float = 1.2f,
+    reduceMotion: Boolean = false,
+    interactionSource: MutableInteractionSource? = null,
+    content: @Composable RowScope.() -> Unit
+) {
+    NiPEKGlassActionButton(
+        spec = spec,
+        onClick = onClick,
+        modifier = modifier,
+        enabled = enabled,
+        loading = loading,
+        state = state,
+        height = height,
+        width = width,
+        shape = shape,
+        contentColor = contentColor,
+        contentPadding = contentPadding,
+        pressedScale = pressedScale,
+        reduceMotion = reduceMotion,
+        interactionSource = interactionSource,
+        content = content
+    )
+}
+
+@Composable
+internal fun NiPEKGlassActionButton(
+    spec: NiPEKGlassSpec,
+    onClick: () -> Unit,
+    modifier: Modifier,
+    enabled: Boolean,
+    loading: Boolean,
+    state: NiPEKGlassState?,
+    height: Dp,
+    width: Dp,
+    shape: Shape,
+    contentColor: Color,
+    contentPadding: PaddingValues,
+    pressedScale: Float,
+    reduceMotion: Boolean,
+    interactionSource: MutableInteractionSource?,
+    overlay: Modifier = Modifier,
+    content: @Composable RowScope.() -> Unit
+) {
+    val interactions = interactionSource ?: remember { MutableInteractionSource() }
+    val isPressed by interactions.collectIsPressedAsState()
+    val isFocused by interactions.collectIsFocusedAsState()
+    val interactive = enabled && !loading
+    val motion = nipekMotionEnabled(reduceMotion)
+    val pressing = interactive && isPressed
+    val progress by animateFloatAsState(
+        targetValue = if (pressing) 1f else 0f,
+        animationSpec = when {
+            !motion -> snap()
+            pressing -> ButtonPressSpring
+            else -> ButtonReleaseSpring
+        },
         label = "nipek_button_press"
     )
-
-    val dynamicIntensity = if (enabled) {
-        lightIntensity + 18f * pressProgress
-    } else {
-        lightIntensity * 0.55f
+    val normalizedSpec = remember(spec) { spec.forRendering() }
+    val surfaceSpec = remember(normalizedSpec, enabled, isFocused) {
+        derivedStateOf {
+            val opticalPress = progress.coerceIn(0f, 1f)
+            if (enabled && !isFocused && opticalPress == 0f) normalizedSpec
+            else normalizedSpec.copy(
+                lightIntensity = if (enabled) {
+                    normalizedSpec.lightIntensity + 18f * opticalPress + if (isFocused) 12f else 0f
+                } else {
+                    normalizedSpec.lightIntensity * 0.55f
+                },
+                depth = normalizedSpec.depth * if (enabled) 1f - 0.15f * opticalPress else 0.7f
+            ).forRendering()
+        }
     }
-    val dynamicDepth = if (enabled) {
-        depth * (1f - 0.15f * pressProgress)
-    } else {
-        depth * 0.7f
-    }
-
-    val baseContentColor = resolveNiPEKContentColor(contentColor, contrastMode)
-    val resolvedContentColor = if (enabled) baseContentColor else baseContentColor.copy(alpha = 0.5f)
-    val mergedTextStyle = LocalTextStyle.current.copy(
-        fontWeight = FontWeight.SemiBold,
-        color = resolvedContentColor
-    )
+    val baseContentColor = resolveNiPEKContentColor(contentColor, spec.contrastMode)
+    val resolvedContentColor = if (enabled) baseContentColor else baseContentColor.copy(alpha = baseContentColor.alpha * 0.6f)
+    val loadingState = if (loading) stringResource(R.string.nipek_glass_loading) else null
 
     CompositionLocalProvider(
         LocalContentColor provides resolvedContentColor,
-        LocalTextStyle provides mergedTextStyle
+        LocalTextStyle provides LocalTextStyle.current.copy(
+            fontWeight = FontWeight.SemiBold,
+            color = resolvedContentColor
+        )
     ) {
         Row(
             modifier = modifier
+                .minimumInteractiveComponentSize()
+                .clickable(interactions, indication = null, enabled = interactive, role = Role.Button, onClick = onClick)
+                .then(if (loadingState != null) Modifier.semantics { stateDescription = loadingState } else Modifier)
                 .graphicsLayer {
-                    val scale = 1f - 0.035f * pressProgress
+                    val scale = if (motion && pressedScale.isFinite()) {
+                        1f + (pressedScale.coerceAtLeast(0.1f) - 1f) * progress
+                    } else {
+                        1f
+                    }
                     scaleX = scale
                     scaleY = scale
                 }
-                .defaultMinSize(minHeight = 44.dp)
-                .nipekGlass(
-                    height = height,
-                    width = width,
-                    weight = weight,
-                    frost = frost,
+                .heightIn(min = height)
+                .nipekGlassMaterial(
+                    explicitState = state,
+                    explicitSpec = normalizedSpec,
                     shape = shape,
-                    state = state,
-                    refraction = refraction,
-                    depth = dynamicDepth,
-                    dispersion = dispersion,
-                    lightAngle = lightAngle,
-                    lightIntensity = dynamicIntensity,
-                    splay = splay,
-                    tint = tint,
-                    contrastMode = contrastMode
+                    height = Dp.Unspecified,
+                    width = width,
+                    animatedSpec = surfaceSpec
                 )
-                .clickable(
-                    interactionSource = interactionSource,
-                    indication = null,
-                    enabled = enabled,
-                    role = Role.Button,
-                    onClick = onClick
-                )
+                .then(overlay)
                 .padding(contentPadding),
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.CenterVertically,
-            content = content
-        )
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (loading) {
+                if (motion) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp).clearAndSetSemantics {},
+                        color = resolvedContentColor,
+                        strokeWidth = 2.dp
+                    )
+                } else {
+                    CircularProgressIndicator(
+                        progress = { 0.25f },
+                        modifier = Modifier.size(16.dp).clearAndSetSemantics {},
+                        color = resolvedContentColor,
+                        strokeWidth = 2.dp
+                    )
+                }
+            }
+            content()
+        }
     }
 }

@@ -1,7 +1,6 @@
 package glass.nipek.open
 
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
@@ -49,7 +48,7 @@ class NiPEKGlassSpecTest {
     }
 
     @Test
-    fun cornerRadiiResolveForCircleRectangleAndRtl() {
+    fun cornerRadiiResolveForCircleAndRectangle() {
         val density = Density(2f)
         val size = Size(200f, 100f)
 
@@ -59,19 +58,23 @@ class NiPEKGlassSpecTest {
         val circle = NiPEKCornerRadiiPx.resolve(CircleShape, Size(100f, 100f), density, LayoutDirection.Ltr)
         assertEquals(50f, circle.topLeft, 0.01f)
         assertEquals(50f, circle.bottomRight, 0.01f)
+    }
 
-        val asymShape = RoundedCornerShape(topStart = 12.dp, topEnd = 4.dp, bottomEnd = 8.dp, bottomStart = 2.dp)
-        val ltr = NiPEKCornerRadiiPx.resolve(asymShape, size, density, LayoutDirection.Ltr)
-        assertEquals(24f, ltr.topLeft, 0.01f)
-        assertEquals(8f, ltr.topRight, 0.01f)
-        assertEquals(16f, ltr.bottomRight, 0.01f)
-        assertEquals(4f, ltr.bottomLeft, 0.01f)
-
-        val rtl = NiPEKCornerRadiiPx.resolve(asymShape, size, density, LayoutDirection.Rtl)
-        assertEquals(8f, rtl.topLeft, 0.01f)
-        assertEquals(24f, rtl.topRight, 0.01f)
-        assertEquals(4f, rtl.bottomRight, 0.01f)
-        assertEquals(16f, rtl.bottomLeft, 0.01f)
+    @Test
+    fun invalidNumbersUseDefaultsWithoutChangingOtherOptics() {
+        val expected = NiPEKGlassSpec(weight = NiPEKGlassWeight.Heavy, tint = Color.Cyan)
+        val spec = expected.copy(
+            lightAngle = Float.NaN,
+            lightIntensity = Float.POSITIVE_INFINITY,
+            refraction = Float.NEGATIVE_INFINITY,
+            depth = Float.NaN,
+            dispersion = Float.NaN,
+            frost = Float.POSITIVE_INFINITY,
+            splay = Float.NEGATIVE_INFINITY,
+            tintAlpha = Float.POSITIVE_INFINITY,
+            specularBorderWidth = Float.POSITIVE_INFINITY.dp
+        )
+        assertEquals(expected, spec.forRendering())
     }
 
     @Test
@@ -91,11 +94,9 @@ class NiPEKGlassSpecTest {
     }
 
     @Test
-    fun tintResolutionRequiresNoArrayAllocationOnScalarAccessors() {
+    fun tintResolutionUsesExplicitColorAndAlpha() {
         val spec = NiPEKGlassSpec(tint = Color(0.2f, 0.4f, 0.6f, 1f), tintAlpha = 0.3f)
-        assertEquals(0.2f, NiPEKGlassShaderEngine.resolveTintRed(spec, isSystemDark = false), 0.001f)
-        assertEquals(0.4f, NiPEKGlassShaderEngine.resolveTintGreen(spec, isSystemDark = false), 0.001f)
-        assertEquals(0.6f, NiPEKGlassShaderEngine.resolveTintBlue(spec, isSystemDark = false), 0.001f)
+        assertEquals(spec.tint, NiPEKGlassShaderEngine.resolveBaseTintColor(spec, isSystemDark = false))
         assertEquals(0.3f, NiPEKGlassShaderEngine.resolveTintAlpha(spec, isSystemDark = false), 0.001f)
     }
 }

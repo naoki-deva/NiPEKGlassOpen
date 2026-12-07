@@ -8,24 +8,25 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.asComposeRenderEffect
-import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -124,31 +125,6 @@ fun NiPEKGlassText(
     onTextLayout: (TextLayoutResult) -> Unit = {}
 ) {
     val glassState = state ?: LocalNiPEKGlassState.current
-    val baseSpec = LocalNiPEKGlassSpec.current
-    val spec = remember(
-        baseSpec, lightAngle, lightIntensity, refraction, depth, dispersion, frost, splay, weight, tint
-    ) {
-        baseSpec.copy(
-            lightAngle = lightAngle,
-            lightIntensity = lightIntensity,
-            refraction = refraction,
-            depth = depth,
-            dispersion = dispersion,
-            frost = frost,
-            splay = splay,
-            weight = weight,
-            tint = tint
-        )
-    }
-    val isDark = isSystemInDarkTheme()
-    val elementLayer = rememberGraphicsLayer()
-    val rawCompositeLayer = rememberGraphicsLayer()
-    val maskCompositeLayer = remember(rawCompositeLayer) {
-        rawCompositeLayer.apply { blendMode = BlendMode.SrcIn }
-    }
-    val renderCache = remember { NiPEKGlassRenderCache() }
-    val drawTracker = remember { GlassTextDrawTracker() }
-
     val mergedStyle = style.merge(
         if (glassState != null) {
             TextStyle(
@@ -175,107 +151,71 @@ fun NiPEKGlassText(
         maxLines = maxLines,
         overflow = overflow,
         onTextLayout = onTextLayout,
-        modifier = sizedModifier
-            .onGloballyPositioned { drawTracker.posInWindow = it.positionInWindow() }
-            .graphicsLayer {
-                compositingStrategy = CompositingStrategy.Offscreen
+        modifier = if (glassState == null) sizedModifier.then(GlassTextOffscreen) else {
+            val baseSpec = LocalNiPEKGlassSpec.current
+            val spec = remember(
+                baseSpec, lightAngle, lightIntensity, refraction, depth, dispersion, frost, splay, weight, tint
+            ) {
+                baseSpec.copy(
+                    lightAngle = lightAngle,
+                    lightIntensity = lightIntensity,
+                    refraction = refraction,
+                    depth = depth,
+                    dispersion = dispersion,
+                    frost = frost,
+                    splay = splay,
+                    weight = weight,
+                    tint = tint
+                ).forRendering()
             }
-            .drawWithContent {
-                if (size.width <= 1f || size.height <= 1f) {
-                    drawContent()
-                    return@drawWithContent
-                }
-
-                if (glassState != null && glassState.hasRecordedFrame && !glassState.isRecordingSource) {
-                    val ticket = glassState.frameTicket.longValue
-                    val pad = NiPEKGlassShaderEngine.computePaddingPx(spec, density)
-                    val paddedW = (ceil(size.width).toInt() + pad * 2).coerceAtLeast(4)
-                    val paddedH = (ceil(size.height).toInt() + pad * 2).coerceAtLeast(4)
-                    val relX = drawTracker.posInWindow.x - glassState.sourcePositionInWindow.x
-                    val relY = drawTracker.posInWindow.y - glassState.sourcePositionInWindow.y
-
-                    val needsReRecord = drawTracker.needsReRecord(ticket, relX, relY, size, pad, spec)
-                    if (needsReRecord) {
-                        elementLayer.record(size = IntSize(paddedW, paddedH)) {
-                            translate(left = pad - relX, top = pad - relY) {
-                                drawLayer(glassState.sourceLayer)
-                            }
-                        }
-
-                        val boxRadii = NiPEKCornerRadiiPx.Zero
-                        elementLayer.renderEffect = renderCache.getOrBuildComposeEffect(
-                            spec = spec,
-                            originX = pad.toFloat(),
-                            originY = pad.toFloat(),
-                            widthPx = size.width,
-                            heightPx = size.height,
-                            layerWidthPx = paddedW.toFloat(),
-                            layerHeightPx = paddedH.toFloat(),
-                            cornerRadii = boxRadii,
-                            density = density,
-                            isSystemDark = isDark,
-                            asCompose = { it.asComposeRenderEffect() }
-                        )
-
-                        maskCompositeLayer.record(
-                            size = IntSize(
-                                ceil(size.width).toInt().coerceAtLeast(1),
-                                ceil(size.height).toInt().coerceAtLeast(1)
-                            )
-                        ) {
-                            translate(left = -pad.toFloat(), top = -pad.toFloat()) {
-                                drawLayer(elementLayer)
-                            }
-                        }
-
-                        drawTracker.markRecorded(ticket, relX, relY, size, pad, spec)
-                    }
-
-                    drawContent()
-                    drawLayer(maskCompositeLayer)
-                } else {
-                    drawContent()
-                }
-            }
+            sizedModifier.glassTextMask(glassState, spec)
+        }
     )
 }
 
-private class GlassTextDrawTracker {
-    var posInWindow: Offset = Offset.Zero
-    private var lastTicket = -1L
-    private var lastRelX = Float.NaN
-    private var lastRelY = Float.NaN
-    private var lastSize = Size.Unspecified
-    private var lastPad = -1
-    private var lastSpec: NiPEKGlassSpec? = null
+private val GlassTextOffscreen = Modifier.graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
 
-    fun needsReRecord(
-        ticket: Long,
-        relX: Float,
-        relY: Float,
-        size: Size,
-        pad: Int,
-        spec: NiPEKGlassSpec
-    ): Boolean = ticket != lastTicket ||
-        relX != lastRelX ||
-        relY != lastRelY ||
-        size != lastSize ||
-        pad != lastPad ||
-        spec != lastSpec
+@Composable
+private fun Modifier.glassTextMask(glassState: NiPEKGlassState, spec: NiPEKGlassSpec): Modifier {
+    val isDark = isSystemInDarkTheme()
+    val elementLayer = rememberGraphicsLayer()
+    val glassLayer = remember(elementLayer) { NiPEKGlassLayer(elementLayer) }
+    val maskCompositeLayer = rememberGraphicsLayer().apply { blendMode = BlendMode.SrcIn }
+    var positionInWindow by remember { mutableStateOf(Offset.Unspecified) }
+    val maskGeometry = remember(maskCompositeLayer) { TextMaskGeometry() }
 
-    fun markRecorded(
-        ticket: Long,
-        relX: Float,
-        relY: Float,
-        size: Size,
-        pad: Int,
-        spec: NiPEKGlassSpec
-    ) {
-        lastTicket = ticket
-        lastRelX = relX
-        lastRelY = relY
-        lastSize = size
-        lastPad = pad
-        lastSpec = spec
-    }
+    return this
+        .onGloballyPositioned { positionInWindow = it.localToWindow(Offset.Zero) }
+        .then(GlassTextOffscreen)
+        .drawWithContent {
+            val sourcePosition = glassState.sourcePositionInWindow
+            if (sourcePosition != null &&
+                !glassState.isRecordingSource && positionInWindow.isSpecified &&
+                size.width > 0f && size.height > 0f &&
+                drawContext.canvas.nativeCanvas.isHardwareAccelerated
+            ) {
+                val pad = glassLayer.update(
+                    this, glassState, positionInWindow - sourcePosition, spec, NiPEKCornerRadiiPx.Zero, isDark
+                )
+                val maskSize = IntSize(ceil(size.width).toInt(), ceil(size.height).toInt())
+                if (maskGeometry.size != maskSize || maskGeometry.padding != pad) {
+                    maskCompositeLayer.record(size = maskSize) {
+                        glassLayer.draw(this, pad)
+                    }
+                    maskGeometry.size = maskSize
+                    maskGeometry.padding = pad
+                }
+
+                drawContent()
+                drawLayer(maskCompositeLayer)
+            } else {
+                if (sourcePosition == null) glassLayer.clearSource(this)
+                drawContent()
+            }
+        }
+}
+
+private class TextMaskGeometry {
+    var size = IntSize.Zero
+    var padding = -1
 }

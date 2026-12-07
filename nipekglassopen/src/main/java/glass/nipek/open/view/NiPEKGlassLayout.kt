@@ -3,14 +3,19 @@ package glass.nipek.open.view
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Canvas
+import android.graphics.Matrix
 import android.graphics.Outline
 import android.graphics.RenderNode
 import android.util.AttributeSet
 import android.view.View
+import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.ViewTreeObserver
 import android.widget.FrameLayout
 import androidx.compose.ui.graphics.Color
+import androidx.core.graphics.withClip
+import androidx.core.graphics.withTranslation
+import androidx.core.view.isVisible
 import glass.nipek.open.NiPEKCornerRadiiPx
 import glass.nipek.open.NiPEKGlassDefaults
 import glass.nipek.open.NiPEKGlassRenderCache
@@ -18,6 +23,7 @@ import glass.nipek.open.NiPEKGlassScope
 import glass.nipek.open.NiPEKGlassShaderEngine
 import glass.nipek.open.NiPEKGlassSpec
 import glass.nipek.open.R
+import glass.nipek.open.forRendering
 import kotlin.math.min
 
 /**
@@ -25,8 +31,8 @@ import kotlin.math.min
  * refraction, depth bevel, chromatic dispersion, and directional specular lighting) over any
  * underlying backdrop View or root window content.
  *
- * Uses [NiPEKGlassRenderCache] and selective backdrop re-recording so steady-state frames
- * and pure optical animations (such as touch press physics) avoid redundant backdrop redraws.
+ * Uses [NiPEKGlassRenderCache] and reuses the backdrop recording while its source and sampling
+ * geometry remain unchanged.
  */
 open class NiPEKGlassLayout @JvmOverloads constructor(
     context: Context,
@@ -34,13 +40,19 @@ open class NiPEKGlassLayout @JvmOverloads constructor(
     defStyleAttr: Int = 0
 ) : FrameLayout(context, attrs, defStyleAttr) {
 
+    private var normalizedSpec = NiPEKGlassSpec.Default
+
     var spec: NiPEKGlassSpec = NiPEKGlassSpec.Default
         set(value) {
             if (field != value) {
                 field = value
+                normalizedSpec = value.forRendering()
                 invalidate()
             }
         }
+
+    internal open val renderingSpec: NiPEKGlassSpec
+        get() = normalizedSpec
 
     var frost: Float
         get() = spec.frost
@@ -62,7 +74,7 @@ open class NiPEKGlassLayout @JvmOverloads constructor(
 
     var cornerRadiusPx: Float = 16f * resources.displayMetrics.density
         set(value) {
-            val clamped = value.coerceAtLeast(0f)
+            val clamped = if (value.isFinite()) value.coerceAtLeast(0f) else 0f
             if (field != clamped) {
                 field = clamped
                 invalidateOutline()
@@ -82,52 +94,45 @@ open class NiPEKGlassLayout @JvmOverloads constructor(
     private var explicitBackdropView: View? = null
     private val backdropNode = RenderNode("NiPEKGlassBackdrop")
     private val renderCache = NiPEKGlassRenderCache()
-    private val selfLocation = IntArray(2)
-    private val backdropLocation = IntArray(2)
-    private var skipSelfForBackdropCapture = false
-
-    private var lastRelX = Float.NaN
-    private var lastRelY = Float.NaN
+    private val backdropToGlass = Matrix()
+    private val recordedTransform = Matrix()
+    private var lastBackdrop: View? = null
+    private var lastBackdropWidth = -1
+    private var lastBackdropHeight = -1
     private var lastPaddedW = -1
     private var lastPaddedH = -1
+    private var cornerRadii = NiPEKCornerRadiiPx.Zero
     private var backdropDirty = true
     private var lastAppliedEffect: android.graphics.RenderEffect? = null
 
     private val preDrawListener = ViewTreeObserver.OnPreDrawListener {
-        if (isAttachedToWindow && isShown && width > 0 && height > 0 && !skipSelfForBackdropCapture) {
+        if (canObserveBackdrop()) {
             val targetBackdrop = resolveBackdropView()
-            if (targetBackdrop != null && targetBackdrop !== this) {
-                if (targetBackdrop.isDirty) {
+            if (targetBackdrop != null) {
+                if (targetBackdrop.isDirty || backdropChanged(targetBackdrop) ||
+                    updateBackdropTransform(targetBackdrop) != recordedTransform
+                ) {
                     backdropDirty = true
-                    invalidate()
-                } else {
-                    getLocationInWindow(selfLocation)
-                    targetBackdrop.getLocationInWindow(backdropLocation)
-                    val relX = (selfLocation[0] - backdropLocation[0]).toFloat()
-                    val relY = (selfLocation[1] - backdropLocation[1]).toFloat()
-                    if (relX != lastRelX || relY != lastRelY) {
-                        backdropDirty = true
-                        invalidate()
-                    }
+                    if (!isDirty) invalidate()
                 }
+            } else if (lastBackdrop != null) {
+                clearBackdrop()
+                invalidate()
             }
         }
         true
     }
 
     private val scrollChangedListener = ViewTreeObserver.OnScrollChangedListener {
-        if (isAttachedToWindow && isShown && width > 0 && height > 0 && !skipSelfForBackdropCapture) {
-            backdropDirty = true
-            invalidate()
-        }
+        if (canObserveBackdrop()) invalidateGlass()
     }
 
     init {
         setWillNotDraw(false)
         clipToOutline = true
 
-        if (attrs != null) {
-            val ta = context.obtainStyledAttributes(attrs, R.styleable.NiPEKGlassLayout)
+        if (attrs != null || defStyleAttr != 0) {
+            val ta = context.obtainStyledAttributes(attrs, R.styleable.NiPEKGlassLayout, defStyleAttr, 0)
             try {
                 val frostVal = ta.getFloat(R.styleable.NiPEKGlassLayout_nipekFrost, NiPEKGlassDefaults.FROST)
                 val weightVal = ta.getFloat(R.styleable.NiPEKGlassLayout_nipekWeight, NiPEKGlassDefaults.WEIGHT)
@@ -172,11 +177,13 @@ open class NiPEKGlassLayout @JvmOverloads constructor(
     }
 
     /**
-     * Sets an explicit backdrop [View] behind this glass View. If null, captures the parent or root View.
+     * Sets an explicit backdrop [View] in the same window. With no available explicit backdrop,
+     * samples the parent's background and non-glass siblings drawn behind this view.
      */
     fun setBackdropView(backdropView: View?) {
+        if (explicitBackdropView === backdropView) return
         explicitBackdropView = backdropView
-        backdropDirty = true
+        clearBackdrop()
         invalidate()
     }
 
@@ -207,7 +214,9 @@ open class NiPEKGlassLayout @JvmOverloads constructor(
     override fun onDetachedFromWindow() {
         viewTreeObserver.removeOnPreDrawListener(preDrawListener)
         viewTreeObserver.removeOnScrollChangedListener(scrollChangedListener)
-        backdropNode.discardDisplayList()
+        clearBackdrop()
+        backdropNode.setRenderEffect(null)
+        lastAppliedEffect = null
         super.onDetachedFromWindow()
     }
 
@@ -216,53 +225,44 @@ open class NiPEKGlassLayout @JvmOverloads constructor(
         backdropDirty = true
     }
 
-    override fun draw(canvas: Canvas) {
-        if (skipSelfForBackdropCapture) return
-        super.draw(canvas)
+    override fun onDraw(canvas: Canvas) {
+        if (canvas.isHardwareAccelerated && width > 0 && height > 0 && !capturingBackdrop) {
+            resolveBackdropView()?.let { drawGlass(canvas, it) }
+        }
+        super.onDraw(canvas)
     }
 
-    override fun onDraw(canvas: Canvas) {
-        if (!canvas.isHardwareAccelerated || width <= 1 || height <= 1) {
-            super.onDraw(canvas)
-            return
-        }
-
-        val targetBackdrop = resolveBackdropView()
-        if (targetBackdrop == null || targetBackdrop === this || skipSelfForBackdropCapture) {
-            super.onDraw(canvas)
-            return
-        }
-
+    private fun drawGlass(canvas: Canvas, targetBackdrop: View) {
+        val spec = renderingSpec
         val density = resources.displayMetrics.density
         val pad = NiPEKGlassShaderEngine.computePaddingPx(spec, density)
         val paddedW = (width + pad * 2).coerceAtLeast(4)
         val paddedH = (height + pad * 2).coerceAtLeast(4)
 
-        getLocationInWindow(selfLocation)
-        targetBackdrop.getLocationInWindow(backdropLocation)
-        val relX = (selfLocation[0] - backdropLocation[0]).toFloat()
-        val relY = (selfLocation[1] - backdropLocation[1]).toFloat()
+        updateBackdropTransform(targetBackdrop)
 
-        val needsRecord = backdropDirty ||
+        val needsRecord = backdropDirty || backdropChanged(targetBackdrop) ||
             !backdropNode.hasDisplayList() ||
-            relX != lastRelX ||
-            relY != lastRelY ||
+            backdropToGlass != recordedTransform ||
             paddedW != lastPaddedW ||
             paddedH != lastPaddedH
 
         if (needsRecord) {
             backdropNode.setPosition(0, 0, paddedW, paddedH)
             val recordingCanvas = backdropNode.beginRecording(paddedW, paddedH)
-            skipSelfForBackdropCapture = true
+            capturingBackdrop = true
             try {
-                recordingCanvas.translate(pad - relX, pad - relY)
-                targetBackdrop.draw(recordingCanvas)
+                recordingCanvas.translate(pad.toFloat(), pad.toFloat())
+                recordingCanvas.concat(backdropToGlass)
+                drawBackdrop(recordingCanvas, targetBackdrop, this)
             } finally {
-                skipSelfForBackdropCapture = false
+                capturingBackdrop = false
                 backdropNode.endRecording()
             }
-            lastRelX = relX
-            lastRelY = relY
+            lastBackdrop = targetBackdrop
+            lastBackdropWidth = targetBackdrop.width
+            lastBackdropHeight = targetBackdrop.height
+            recordedTransform.set(backdropToGlass)
             lastPaddedW = paddedW
             lastPaddedH = paddedH
             backdropDirty = false
@@ -271,7 +271,7 @@ open class NiPEKGlassLayout @JvmOverloads constructor(
         val isDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
         val r = resolvedRadiusPx(width.toFloat(), height.toFloat())
-        val cornerRadii = NiPEKCornerRadiiPx(r, r, r, r)
+        if (cornerRadii.topRight != r) cornerRadii = NiPEKCornerRadiiPx(r, r, r, r)
 
         val renderEffect = renderCache.getOrBuildPlatformEffect(
             spec = spec,
@@ -290,18 +290,102 @@ open class NiPEKGlassLayout @JvmOverloads constructor(
             lastAppliedEffect = renderEffect
         }
 
-        canvas.save()
-        canvas.translate(-pad.toFloat(), -pad.toFloat())
-        canvas.drawRenderNode(backdropNode)
-        canvas.restore()
-
-        super.onDraw(canvas)
+        canvas.withTranslation(-pad.toFloat(), -pad.toFloat()) {
+            drawRenderNode(backdropNode)
+        }
     }
 
-    private fun resolveBackdropView(): View? = explicitBackdropView ?: (parent as? View) ?: rootView
+    private fun resolveBackdropView(): View? {
+        val target = explicitBackdropView
+        if (target != null && target !== this && target.isShown && target.windowToken == windowToken &&
+            target.width > 0 && target.height > 0 && target.childOnPathTo(this) == null
+        ) {
+            return target
+        }
+        return (parent as? View)?.takeIf { it.width > 0 && it.height > 0 }
+    }
+
+    private fun updateBackdropTransform(target: View): Matrix {
+        backdropToGlass.reset()
+        target.transformMatrixToGlobal(backdropToGlass)
+        transformMatrixToLocal(backdropToGlass)
+        return backdropToGlass
+    }
+
+    private fun backdropChanged(target: View): Boolean =
+        lastBackdrop !== target || lastBackdropWidth != target.width || lastBackdropHeight != target.height
+
+    private fun canObserveBackdrop(): Boolean {
+        if (!isHardwareAccelerated || width <= 0 || height <= 0) return false
+        var view: View? = this
+        while (view != null) {
+            if (!view.isVisible || view.layerType == LAYER_TYPE_SOFTWARE) return false
+            view = view.parent as? View
+        }
+        return true
+    }
+
+    private fun clearBackdrop() {
+        lastBackdrop = null
+        backdropDirty = true
+        backdropNode.discardDisplayList()
+    }
 
     private fun resolvedRadiusPx(w: Float, h: Float): Float {
         val maxR = (min(w, h) * 0.5f).coerceAtLeast(0f)
         return if (pillShape) maxR else cornerRadiusPx.coerceIn(0f, maxR)
+    }
+
+    private companion object {
+        // Capture runs synchronously on the UI thread. A glass view in another capture skips optics.
+        var capturingBackdrop = false
+
+        fun View.childOnPathTo(ancestor: View): View? {
+            var child = this
+            while (child.parent is View) {
+                val parent = child.parent as View
+                if (parent === ancestor) return child
+                child = parent
+            }
+            return null
+        }
+
+        fun drawBackdrop(canvas: Canvas, view: View, glass: View?) = canvas.withClip(0, 0, view.width, view.height) {
+            val branch = glass?.childOnPathTo(view)
+            if (view is ViewGroup && branch != null) {
+                // Drawing the ancestor's full display list can include the glass being recorded.
+                view.background?.draw(canvas)
+                drawSiblingsBehind(canvas, view, branch)
+                if (branch !== glass) drawChild(canvas, view, branch, glass)
+            } else {
+                canvas.translate(-view.scrollX.toFloat(), -view.scrollY.toFloat())
+                view.draw(canvas)
+            }
+        }
+
+        fun drawSiblingsBehind(canvas: Canvas, parent: ViewGroup, branch: View) {
+            // The usual flat hierarchy already has drawing order and needs no sorted list.
+            val elevated = (0 until parent.childCount).any { parent.getChildAt(it).z != 0f }
+            val ordered = if (elevated) {
+                List(parent.childCount) { parent.getChildAt(parent.getChildDrawingOrder(it)) }.sortedBy(View::getZ)
+            } else null
+            for (position in 0 until parent.childCount) {
+                val child = ordered?.get(position) ?: parent.getChildAt(parent.getChildDrawingOrder(position))
+                if (child === branch) break
+                if (child.isVisible && child !is NiPEKGlassLayout) drawChild(canvas, parent, child, glass = null)
+            }
+        }
+
+        fun drawChild(canvas: Canvas, parent: ViewGroup, child: View, glass: View?) {
+            if (child.alpha <= 0f) return
+            canvas.withTranslation((child.left - parent.scrollX).toFloat(), (child.top - parent.scrollY).toFloat()) {
+                concat(child.matrix)
+                if (quickReject(0f, 0f, child.width.toFloat(), child.height.toFloat())) return@withTranslation
+                if (child.alpha < 1f) {
+                    saveLayerAlpha(0f, 0f, child.width.toFloat(), child.height.toFloat(), (child.alpha * 255).toInt())
+                }
+                drawBackdrop(this, child, glass)
+            }
+        }
     }
 }

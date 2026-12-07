@@ -179,6 +179,27 @@ data class NiPEKGlassSpec(
     }
 }
 
+internal fun NiPEKGlassSpec.forRendering(): NiPEKGlassSpec {
+    if (lightAngle.isFinite() && lightIntensity.isFinite() && refraction.isFinite() &&
+        depth.isFinite() && dispersion.isFinite() && frost.isFinite() && splay.isFinite() &&
+        weight.isFinite() && !tintAlpha.isInfinite() && !specularBorderWidth.value.isInfinite()
+    ) {
+        return this
+    }
+    return copy(
+        lightAngle = lightAngle.takeIf(Float::isFinite) ?: NiPEKGlassDefaults.LIGHT_ANGLE,
+        lightIntensity = lightIntensity.takeIf(Float::isFinite) ?: NiPEKGlassDefaults.LIGHT_INTENSITY,
+        refraction = refraction.takeIf(Float::isFinite) ?: NiPEKGlassDefaults.REFRACTION,
+        depth = depth.takeIf(Float::isFinite) ?: NiPEKGlassDefaults.DEPTH,
+        dispersion = dispersion.takeIf(Float::isFinite) ?: NiPEKGlassDefaults.DISPERSION,
+        frost = frost.takeIf(Float::isFinite) ?: NiPEKGlassDefaults.FROST,
+        splay = splay.takeIf(Float::isFinite) ?: NiPEKGlassDefaults.SPLAY,
+        weight = weight.takeIf(Float::isFinite) ?: NiPEKGlassDefaults.WEIGHT,
+        tintAlpha = tintAlpha.takeUnless(Float::isInfinite) ?: Float.NaN,
+        specularBorderWidth = specularBorderWidth.takeUnless { it.value.isInfinite() } ?: Dp.Unspecified
+    )
+}
+
 /**
  * Mutable DSL scope for concise customization of NiPEK Glass layout and optical properties.
  *

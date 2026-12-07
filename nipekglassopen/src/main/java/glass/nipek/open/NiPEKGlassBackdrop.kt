@@ -7,24 +7,21 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.GlobalPositionAwareModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.platform.InspectorInfo
-import androidx.compose.ui.unit.IntSize
 
 /**
  * Shared state connecting a background source ([Modifier.nipekGlassSource] or [NiPEKGlassBackdrop])
@@ -34,22 +31,9 @@ import androidx.compose.ui.unit.IntSize
 class NiPEKGlassState internal constructor(
     internal val sourceLayer: GraphicsLayer
 ) {
-    internal var sourcePositionInWindow by mutableStateOf(Offset.Zero)
-    internal var sourceSize by mutableStateOf(IntSize.Zero)
-    internal var hasRecordedFrame by mutableStateOf(false)
-
-    // Written without read observation by the source; read by glass surfaces to re-sample updates.
-    internal val frameTicket = mutableLongStateOf(0L)
-
-    // Guard against accidental recursive capture if a glass element is nested inside its own source.
+    internal var sourcePositionInWindow by mutableStateOf<Offset?>(null)
     internal var isRecordingSource: Boolean = false
-
-    internal fun markSourceUpdated() {
-        val next = Snapshot.withoutReadObservation { frameTicket.longValue + 1L }
-        Snapshot.withoutReadObservation {
-            frameTicket.longValue = next
-        }
-    }
+    internal var recordedSource: Modifier.Node? = null
 }
 
 /**
@@ -74,6 +58,7 @@ fun rememberNiPEKGlassState(): NiPEKGlassState {
 
 /**
  * Marks this composable as the optical background source for NiPEK Glass surfaces referencing [state].
+ * Use a single source per state.
  */
 fun Modifier.nipekGlassSource(state: NiPEKGlassState): Modifier =
     this then NiPEKGlassSourceElement(state)
@@ -83,7 +68,7 @@ private data class NiPEKGlassSourceElement(
 ) : ModifierNodeElement<NiPEKGlassSourceNode>() {
     override fun create(): NiPEKGlassSourceNode = NiPEKGlassSourceNode(state)
     override fun update(node: NiPEKGlassSourceNode) {
-        node.state = state
+        node.updateState(state)
     }
 
     override fun InspectorInfo.inspectableProperties() {
@@ -93,17 +78,28 @@ private data class NiPEKGlassSourceElement(
 }
 
 private class NiPEKGlassSourceNode(
-    var state: NiPEKGlassState
+    private var state: NiPEKGlassState
 ) : Modifier.Node(), DrawModifierNode, GlobalPositionAwareModifierNode {
+    private var positionInWindow: Offset? = null
+
+    fun updateState(newState: NiPEKGlassState) {
+        clearSource()
+        state = newState
+    }
+
+    override fun onDetach() {
+        clearSource()
+        positionInWindow = null
+    }
 
     override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
-        val pos = coordinates.positionInWindow()
-        if (state.sourcePositionInWindow != pos) {
-            state.sourcePositionInWindow = pos
+        positionInWindow = if (coordinates.size.width > 0 && coordinates.size.height > 0) {
+            coordinates.localToWindow(Offset.Zero).takeIf { it.x.isFinite() && it.y.isFinite() }
+        } else {
+            null
         }
-        val size = coordinates.size
-        if (state.sourceSize != size) {
-            state.sourceSize = size
+        if (state.recordedSource === this) {
+            state.sourcePositionInWindow = positionInWindow
         }
     }
 
@@ -112,19 +108,29 @@ private class NiPEKGlassSourceNode(
             drawContent()
             return
         }
+        if (!drawContext.canvas.nativeCanvas.isHardwareAccelerated || size.width <= 0f || size.height <= 0f) {
+            if (size.width <= 0f || size.height <= 0f) clearSource()
+            drawContent()
+            return
+        }
         state.isRecordingSource = true
         try {
             state.sourceLayer.record {
                 this@draw.drawContent()
             }
-            if (!state.hasRecordedFrame) {
-                state.hasRecordedFrame = true
-            }
         } finally {
             state.isRecordingSource = false
         }
+        state.recordedSource = this@NiPEKGlassSourceNode
+        state.sourcePositionInWindow = positionInWindow
         drawLayer(state.sourceLayer)
-        state.markSourceUpdated()
+    }
+
+    private fun clearSource() {
+        if (state.recordedSource === this) {
+            state.recordedSource = null
+            state.sourcePositionInWindow = null
+        }
     }
 }
 
@@ -153,7 +159,7 @@ fun NiPEKGlassProvider(
 fun NiPEKGlassBackdrop(
     modifier: Modifier = Modifier,
     state: NiPEKGlassState = rememberNiPEKGlassState(),
-    defaultSpec: NiPEKGlassSpec = NiPEKGlassSpec.Default,
+    defaultSpec: NiPEKGlassSpec = LocalNiPEKGlassSpec.current,
     background: @Composable BoxScope.() -> Unit,
     content: @Composable BoxScope.() -> Unit
 ) {

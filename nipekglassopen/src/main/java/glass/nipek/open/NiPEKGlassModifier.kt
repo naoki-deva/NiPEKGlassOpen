@@ -4,39 +4,36 @@ import android.content.res.Configuration
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.layer.GraphicsLayer
-import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.GlobalPositionAwareModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.ObserverModifierNode
+import androidx.compose.ui.node.observeReads
 import androidx.compose.ui.node.currentValueOf
 import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.node.requireGraphicsContext
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import kotlin.math.PI
-import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -54,7 +51,7 @@ fun Modifier.nipekGlass(
     shape: Shape = NiPEKGlassDefaults.DefaultShape,
     height: Dp = Dp.Unspecified,
     width: Dp = Dp.Unspecified
-): Modifier = applyNiPEKGlassInternal(
+): Modifier = nipekGlassMaterial(
     explicitState = state,
     explicitSpec = spec,
     shape = shape,
@@ -81,7 +78,7 @@ fun Modifier.nipekGlass(
     splay: Float = NiPEKGlassDefaults.SPLAY,
     tint: Color = Color.Unspecified,
     contrastMode: NiPEKGlassContrast = NiPEKGlassContrast.Auto
-): Modifier = applyNiPEKGlassInternal(
+): Modifier = nipekGlassMaterial(
     explicitState = state,
     explicitSpec = NiPEKGlassSpec(
         lightAngle = lightAngle,
@@ -108,7 +105,7 @@ fun Modifier.nipekGlass(
     block: NiPEKGlassScope.() -> Unit
 ): Modifier {
     val scope = NiPEKGlassScope().apply(block)
-    return applyNiPEKGlassInternal(
+    return nipekGlassMaterial(
         explicitState = state,
         explicitSpec = scope.toSpec(),
         shape = scope.shape,
@@ -117,30 +114,32 @@ fun Modifier.nipekGlass(
     )
 }
 
-private fun Modifier.applyNiPEKGlassInternal(
+internal fun Modifier.nipekGlassMaterial(
     explicitState: NiPEKGlassState?,
     explicitSpec: NiPEKGlassSpec,
     shape: Shape,
     height: Dp,
-    width: Dp
+    width: Dp,
+    animatedSpec: State<NiPEKGlassSpec>? = null
 ): Modifier {
     var sized: Modifier = this
     if (width != Dp.Unspecified) sized = sized.width(width)
     if (height != Dp.Unspecified) sized = sized.height(height)
     return sized
         .clip(shape)
-        .then(NiPEKGlassElement(explicitState, explicitSpec, shape))
+        .then(NiPEKGlassElement(explicitState, explicitSpec, shape, animatedSpec))
 }
 
 private data class NiPEKGlassElement(
     val explicitState: NiPEKGlassState?,
     val spec: NiPEKGlassSpec,
-    val shape: Shape
+    val shape: Shape,
+    val animatedSpec: State<NiPEKGlassSpec>?
 ) : ModifierNodeElement<NiPEKGlassNode>() {
-    override fun create(): NiPEKGlassNode = NiPEKGlassNode(explicitState, spec, shape)
+    override fun create(): NiPEKGlassNode = NiPEKGlassNode(explicitState, spec, shape, animatedSpec)
 
     override fun update(node: NiPEKGlassNode) {
-        node.updateParams(explicitState, spec, shape)
+        node.updateParams(explicitState, spec, shape, animatedSpec)
     }
 
     override fun InspectorInfo.inspectableProperties() {
@@ -152,72 +151,73 @@ private data class NiPEKGlassElement(
 
 private class NiPEKGlassNode(
     private var explicitState: NiPEKGlassState?,
-    private var spec: NiPEKGlassSpec,
-    private var shape: Shape
+    spec: NiPEKGlassSpec,
+    private var shape: Shape,
+    private var animatedSpec: State<NiPEKGlassSpec>?
 ) : Modifier.Node(),
     DrawModifierNode,
     GlobalPositionAwareModifierNode,
-    CompositionLocalConsumerModifierNode {
+    CompositionLocalConsumerModifierNode,
+    ObserverModifierNode {
 
+    private var spec = spec.forRendering()
     private var elementLayer: GraphicsLayer? = null
-    private val renderCache = NiPEKGlassRenderCache()
-
-    private var elementPosInWindow = Offset.Zero
-    private var lastRecordedTicket = -1L
-    private var lastRelX = Float.NaN
-    private var lastRelY = Float.NaN
-    private var lastRecordedSize = Size.Unspecified
-    private var lastRecordedPad = -1
+    private var glassLayer: NiPEKGlassLayer? = null
+    private var elementPosInWindow = Offset.Unspecified
 
     private var cachedShapeSize = Size.Unspecified
     private var cachedLayoutDir: LayoutDirection? = null
     private var cachedDensity = Float.NaN
+    private var cachedFontScale = Float.NaN
     private var cachedRadii = NiPEKCornerRadiiPx.Zero
 
     private var fallbackPath: Path? = null
-    private var fallbackPathSize = Size.Unspecified
-    private var fallbackPathRadii = NiPEKCornerRadiiPx.Zero
+    private var cachedOutline: Outline? = null
+    private var fallbackStyle: FallbackStyle? = null
 
     fun updateParams(
         newState: NiPEKGlassState?,
         newSpec: NiPEKGlassSpec,
-        newShape: Shape
+        newShape: Shape,
+        newAnimatedSpec: State<NiPEKGlassSpec>?
     ) {
-        val shapeChanged = shape != newShape
-        val changed = explicitState !== newState || spec != newSpec || shapeChanged
-        explicitState = newState
-        spec = newSpec
-        shape = newShape
-        if (shapeChanged) {
+        if (shape != newShape) {
             cachedShapeSize = Size.Unspecified
         }
-        if (changed) {
-            invalidateDraw()
-        }
-    }
-
-    override fun onAttach() {
-        elementLayer = requireGraphicsContext().createGraphicsLayer()
+        explicitState = newState
+        spec = newSpec.forRendering()
+        animatedSpec = newAnimatedSpec
+        shape = newShape
     }
 
     override fun onDetach() {
         elementLayer?.let { requireGraphicsContext().releaseGraphicsLayer(it) }
         elementLayer = null
-        lastRecordedTicket = -1L
-        lastRecordedSize = Size.Unspecified
+        glassLayer = null
+        elementPosInWindow = Offset.Unspecified
+        cachedShapeSize = Size.Unspecified
+        cachedOutline = null
         fallbackPath = null
+        fallbackStyle = null
     }
 
     override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
-        val pos = coordinates.positionInWindow()
+        val pos = coordinates.localToWindow(Offset.Zero).let {
+            if (it.x.isFinite() && it.y.isFinite()) it else Offset.Unspecified
+        }
         if (pos != elementPosInWindow) {
             elementPosInWindow = pos
             invalidateDraw()
         }
     }
 
+    override fun onObservedReadsChanged() {
+        cachedShapeSize = Size.Unspecified
+        invalidateDraw()
+    }
+
     override fun ContentDrawScope.draw() {
-        if (size.width <= 1f || size.height <= 1f) {
+        if (size.width <= 0f || size.height <= 0f) {
             drawContent()
             return
         }
@@ -227,148 +227,92 @@ private class NiPEKGlassNode(
         val isDark = (config.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
 
-        if (cachedShapeSize != size || cachedLayoutDir != layoutDirection || cachedDensity != density) {
-            cachedRadii = NiPEKCornerRadiiPx.resolve(
-                shape = shape,
-                size = size,
-                density = this,
-                layoutDirection = layoutDirection
-            )
+        if (cachedShapeSize != size || cachedLayoutDir != layoutDirection ||
+            cachedDensity != density || cachedFontScale != fontScale
+        ) {
+            observeReads {
+                val outline = shape.createOutline(size, layoutDirection, this)
+                cachedOutline = outline
+                cachedRadii = NiPEKCornerRadiiPx.fromOutline(outline, size)
+            }
             cachedShapeSize = size
             cachedLayoutDir = layoutDirection
             cachedDensity = density
+            cachedFontScale = fontScale
+            fallbackPath = null
+            fallbackStyle = null
         }
 
-        val layer = elementLayer
-        if (layer != null &&
-            glassState != null &&
-            glassState.hasRecordedFrame &&
-            !glassState.isRecordingSource
+        val drawSpec = animatedSpec?.value ?: spec
+        val sourcePosition = glassState?.sourcePositionInWindow
+        if (glassState != null && sourcePosition != null &&
+            !glassState.isRecordingSource && elementPosInWindow.isSpecified &&
+            drawContext.canvas.nativeCanvas.isHardwareAccelerated
         ) {
-            val currentTicket = glassState.frameTicket.longValue
-            val pad = NiPEKGlassShaderEngine.computePaddingPx(spec, density)
-            val paddedW = (ceil(size.width).toInt() + pad * 2).coerceAtLeast(4)
-            val paddedH = (ceil(size.height).toInt() + pad * 2).coerceAtLeast(4)
-            val relX = elementPosInWindow.x - glassState.sourcePositionInWindow.x
-            val relY = elementPosInWindow.y - glassState.sourcePositionInWindow.y
-
-            val needsRecord = currentTicket != lastRecordedTicket ||
-                relX != lastRelX ||
-                relY != lastRelY ||
-                size != lastRecordedSize ||
-                pad != lastRecordedPad
-
-            if (needsRecord) {
-                layer.record(size = IntSize(paddedW, paddedH)) {
-                    translate(left = pad - relX, top = pad - relY) {
-                        drawLayer(glassState.sourceLayer)
-                    }
-                }
-                lastRecordedTicket = currentTicket
-                lastRelX = relX
-                lastRelY = relY
-                lastRecordedSize = size
-                lastRecordedPad = pad
-            }
-
-            val nextEffect = renderCache.getOrBuildComposeEffect(
-                spec = spec,
-                originX = pad.toFloat(),
-                originY = pad.toFloat(),
-                widthPx = size.width,
-                heightPx = size.height,
-                layerWidthPx = paddedW.toFloat(),
-                layerHeightPx = paddedH.toFloat(),
-                cornerRadii = cachedRadii,
-                density = density,
-                isSystemDark = isDark,
-                asCompose = { it.asComposeRenderEffect() }
-            )
-            if (layer.renderEffect !== nextEffect) {
-                layer.renderEffect = nextEffect
-            }
-
-            translate(left = -pad.toFloat(), top = -pad.toFloat()) {
-                drawLayer(layer)
-            }
+            val layer = glassLayer ?: NiPEKGlassLayer(requireGraphicsContext().createGraphicsLayer().also {
+                elementLayer = it
+            }).also { glassLayer = it }
+            val pad = layer.update(this, glassState, elementPosInWindow - sourcePosition, drawSpec, cachedRadii, isDark)
+            layer.draw(this, pad)
         } else {
-            drawStandaloneGlassFallback(isDark)
+            if (sourcePosition == null) glassLayer?.clearSource(this)
+            drawStandaloneGlassFallback(drawSpec, isDark)
         }
 
         // Foreground content is always drawn unblurred and crisp above the optical glass surface.
         drawContent()
     }
 
-    private fun ContentDrawScope.drawStandaloneGlassFallback(isDark: Boolean) {
+    private fun ContentDrawScope.drawStandaloneGlassFallback(spec: NiPEKGlassSpec, isDark: Boolean) {
+        val path = fallbackPath ?: when (val outline = checkNotNull(cachedOutline)) {
+            is Outline.Rectangle -> Path().apply { addRect(outline.rect) }
+            is Outline.Rounded -> Path().apply { addRoundRect(outline.roundRect) }
+            is Outline.Generic -> outline.path
+        }.also { fallbackPath = it }
+        val style = fallbackStyle?.takeIf { it.isDark == isDark && it.spec == spec }
+            ?: createFallbackStyle(spec, isDark).also { fallbackStyle = it }
+        drawRect(brush = style.fill)
+        drawPath(path = path, brush = style.border, style = style.stroke)
+    }
+
+    private fun ContentDrawScope.createFallbackStyle(spec: NiPEKGlassSpec, isDark: Boolean): FallbackStyle {
         val baseAlpha = NiPEKGlassShaderEngine.resolveTintAlpha(spec, isDark)
-        val baseTint = Color(
-            red = NiPEKGlassShaderEngine.resolveTintRed(spec, isDark),
-            green = NiPEKGlassShaderEngine.resolveTintGreen(spec, isDark),
-            blue = NiPEKGlassShaderEngine.resolveTintBlue(spec, isDark),
-            alpha = baseAlpha
-        )
-        val rad = spec.lightAngle * (PI.toFloat() / 180f)
-        val dirX = sin(rad)
-        val dirY = -cos(rad)
+        val baseTint = NiPEKGlassShaderEngine.resolveBaseTintColor(spec, isDark)
+        val rad = (spec.lightAngle % 360f) * (PI.toFloat() / 180f)
         val intensity = (spec.lightIntensity / 100f).coerceIn(0f, 2f)
 
         val center = Offset(size.width * 0.5f, size.height * 0.5f)
         val span = maxOf(size.width, size.height) * 0.55f
-        val start = Offset(center.x + dirX * span, center.y + dirY * span)
-        val end = Offset(center.x - dirX * span, center.y - dirY * span)
-
-        val path = if (fallbackPath != null &&
-            fallbackPathSize == size &&
-            fallbackPathRadii == cachedRadii
-        ) {
-            fallbackPath!!
-        } else {
-            Path().apply {
-                addRoundRect(
-                    RoundRect(
-                        left = 0f,
-                        top = 0f,
-                        right = size.width,
-                        bottom = size.height,
-                        topLeftCornerRadius = CornerRadius(cachedRadii.topLeft, cachedRadii.topLeft),
-                        topRightCornerRadius = CornerRadius(cachedRadii.topRight, cachedRadii.topRight),
-                        bottomRightCornerRadius = CornerRadius(cachedRadii.bottomRight, cachedRadii.bottomRight),
-                        bottomLeftCornerRadius = CornerRadius(cachedRadii.bottomLeft, cachedRadii.bottomLeft)
-                    )
-                )
-            }.also {
-                fallbackPath = it
-                fallbackPathSize = size
-                fallbackPathRadii = cachedRadii
-            }
-        }
-
-        clipPath(path) {
-            drawRect(
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        baseTint.copy(alpha = (baseAlpha + 0.10f * intensity).coerceIn(0f, 0.7f)),
-                        baseTint.copy(alpha = (baseAlpha * 0.7f).coerceIn(0f, 0.55f)),
-                        baseTint.copy(alpha = (baseAlpha + 0.04f * intensity).coerceIn(0f, 0.65f))
-                    ),
-                    start = start,
-                    end = end
-                )
-            )
-            val strokePx = (1.25f * spec.weight.coerceIn(0.4f, 2.2f)) * density
-            drawPath(
-                path = path,
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = (0.55f * intensity).coerceIn(0f, 0.85f)),
-                        Color.White.copy(alpha = (0.10f * intensity).coerceIn(0f, 0.35f)),
-                        Color.White.copy(alpha = (0.34f * intensity).coerceIn(0f, 0.65f))
-                    ),
-                    start = start,
-                    end = end
-                ),
-                style = Stroke(width = strokePx)
-            )
-        }
+        val lightOffset = Offset(sin(rad) * span, -cos(rad) * span)
+        val start = center + lightOffset
+        val end = center - lightOffset
+        val fill = Brush.linearGradient(
+            colors = listOf(
+                baseTint.copy(alpha = (baseAlpha + 0.10f * intensity).coerceIn(0f, 0.7f)),
+                baseTint.copy(alpha = (baseAlpha * 0.7f).coerceIn(0f, 0.55f)),
+                baseTint.copy(alpha = (baseAlpha + 0.04f * intensity).coerceIn(0f, 0.65f))
+            ),
+            start = start,
+            end = end
+        )
+        val border = Brush.linearGradient(
+            colors = listOf(
+                Color.White.copy(alpha = (0.55f * intensity).coerceIn(0f, 0.85f)),
+                Color.White.copy(alpha = (0.10f * intensity).coerceIn(0f, 0.35f)),
+                Color.White.copy(alpha = (0.34f * intensity).coerceIn(0f, 0.65f))
+            ),
+            start = start,
+            end = end
+        )
+        val stroke = Stroke(width = (1.25f * spec.weight.coerceIn(0.4f, 2.2f)) * density)
+        return FallbackStyle(spec, isDark, fill, border, stroke)
     }
+
+    private data class FallbackStyle(
+        val spec: NiPEKGlassSpec,
+        val isDark: Boolean,
+        val fill: Brush,
+        val border: Brush,
+        val stroke: Stroke
+    )
 }

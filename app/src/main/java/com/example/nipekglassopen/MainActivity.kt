@@ -49,10 +49,13 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import glass.nipek.open.NiPEKGlassBackdrop
 import glass.nipek.open.NiPEKGlassButton
+import glass.nipek.open.NiPEKGlassButtonGradient
 import glass.nipek.open.NiPEKGlassContrast
 import glass.nipek.open.NiPEKGlassDefaults
+import glass.nipek.open.NiPEKGlassGradientButton
 import glass.nipek.open.NiPEKGlassNavItem
 import glass.nipek.open.NiPEKGlassNavigationBar
+import glass.nipek.open.NiPEKGlassSpec
 import glass.nipek.open.NiPEKGlassSurface
 import glass.nipek.open.NiPEKGlassText
 import glass.nipek.open.NiPEKGlassTextBadge
@@ -429,16 +432,22 @@ private fun VersatileComponentsScreen() {
                 Text("Tapped ($tapCount)", color = Color.White)
             }
             NiPEKGlassButton(
+                text = "Reset",
                 onClick = { tapCount = 0 },
                 height = 52.dp,
-                weight = NiPEKGlassWeight.Heavy,
-                frost = 24f,
-                shape = CircleShape,
-                contrastMode = NiPEKGlassContrast.Dark
-            ) {
-                Text("Reset", color = Color.White)
-            }
+                spec = NiPEKGlassSpec.Prominent.copy(frost = 24f, contrastMode = NiPEKGlassContrast.Dark)
+            )
         }
+        NiPEKGlassGradientButton(
+            text = "Apply ($tapCount)",
+            onClick = { tapCount++ },
+            modifier = Modifier.fillMaxWidth(),
+            spec = NiPEKGlassSpec.Prominent.copy(contrastMode = NiPEKGlassContrast.Dark),
+            gradient = NiPEKGlassButtonGradient(
+                startColor = Color(0xFF70A4FF),
+                endColor = Color(0xFFB68AFF)
+            )
+        )
 
         // 4. Text badges across Flost hierarchy
         Row(
