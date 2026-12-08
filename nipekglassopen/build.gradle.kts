@@ -1,14 +1,15 @@
+import com.vanniktech.maven.publish.AndroidSingleVariantLibrary
+import com.vanniktech.maven.publish.JavadocJar
+import com.vanniktech.maven.publish.SourcesJar
+
 plugins {
     alias(libs.plugins.android.library)
     alias(libs.plugins.kotlin.compose)
-    `maven-publish`
+    alias(libs.plugins.dokka)
+    alias(libs.plugins.maven.publish)
 }
 
-val isJitPackBuild = providers.environmentVariable("JITPACK").orNull == "true"
 val repositoryUrl = "https://github.com/naoki-deva/NiPEKGlassOpen"
-
-group = if (isJitPackBuild) providers.environmentVariable("GROUP").get() else "glass.nipek.open"
-version = if (isJitPackBuild) providers.environmentVariable("VERSION").get() else "1.0.0"
 
 android {
     namespace = "glass.nipek.open"
@@ -41,11 +42,6 @@ android {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
     }
-    publishing {
-        singleVariant("release") {
-            withSourcesJar()
-        }
-    }
 }
 
 dependencies {
@@ -65,30 +61,40 @@ dependencies {
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
 }
 
-publishing {
-    publications {
-        register<MavenPublication>("release") {
-            artifactId = if (isJitPackBuild) providers.environmentVariable("ARTIFACT").get() else "nipek-glass-open"
+mavenPublishing {
+    configure(
+        AndroidSingleVariantLibrary(
+            variant = "release",
+            sourcesJar = SourcesJar.Sources(),
+            javadocJar = JavadocJar.Dokka("dokkaGeneratePublicationHtml")
+        )
+    )
+    coordinates("io.github.naoki-deva", "nipek-glass-open", "1.0.0")
+    publishToMavenCentral(automaticRelease = false)
+    signAllPublications()
 
-            afterEvaluate {
-                from(components["release"])
+    pom {
+        name.set("NiPEK Glass Open")
+        description.set("NiPEK Glass optical material for Jetpack Compose and Android Views.")
+        url.set(repositoryUrl)
+        licenses {
+            license {
+                name.set("Mozilla Public License Version 2.0")
+                url.set("https://www.mozilla.org/en-US/MPL/2.0/")
+                distribution.set("repo")
             }
-
-            pom {
-                name.set("NiPEK Glass Open")
-                description.set("NiPEK Glass optical material for Jetpack Compose and Android Views.")
-                url.set(repositoryUrl)
-                licenses {
-                    license {
-                        name.set("Mozilla Public License Version 2.0")
-                        url.set("https://www.mozilla.org/en-US/MPL/2.0/")
-                    }
-                }
-                scm {
-                    url.set(repositoryUrl)
-                    connection.set("scm:git:$repositoryUrl.git")
-                }
+        }
+        developers {
+            developer {
+                id.set("naoki-deva")
+                name.set("naoki-deva")
+                url.set("https://github.com/naoki-deva")
             }
+        }
+        scm {
+            url.set(repositoryUrl)
+            connection.set("scm:git:$repositoryUrl.git")
+            developerConnection.set("scm:git:ssh://git@github.com/naoki-deva/NiPEKGlassOpen.git")
         }
     }
 }

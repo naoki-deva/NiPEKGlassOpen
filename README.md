@@ -2,33 +2,28 @@
 
 Android library implementing the **NiPEK Design System — NiPEK Glass** optical material guidelines for **Jetpack Compose** and **Android View / XML** (API 34+ / Android 14+).
 
-## Installation with JitPack
+## Installation from Maven Central
 
 NiPEK Glass Open requires `minSdk` 34 and `compileSdk` 36 or later. For Compose screens, enable Compose in the consuming module and configure its Compose compiler plugin.
 
-Add JitPack to the existing repositories in `settings.gradle.kts`.
+Keep `google()` and `mavenCentral()` in the repositories in `settings.gradle.kts`.
 
 ```kotlin
 dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
-        maven("https://jitpack.io") {
-            content { includeGroup("com.github.naoki-deva") }
-        }
     }
 }
 ```
 
-In your app or library module's `build.gradle.kts`, replace `<tag>` with an available GitHub release tag, including any `v` prefix.
+After version `1.0.0` is published, add this to your module's `build.gradle.kts`.
 
 ```kotlin
 dependencies {
-    implementation("com.github.naoki-deva:NiPEKGlassOpen:<tag>")
+    implementation("io.github.naoki-deva:nipek-glass-open:1.0.0")
 }
 ```
-
-Available tags and build status are listed on [JitPack](https://jitpack.io/#naoki-deva/NiPEKGlassOpen).
 
 ## Features & NiPEK Guidelines Compliance
 - **Hardware-accelerated Optical Physics (AGSL + RenderEffect)**:
@@ -146,14 +141,24 @@ Box(glass) {
 
 ## Releasing
 
-Use JDK 21, Android SDK Platform 36.1, and Android SDK Build-Tools 36.0.0 to build the library from source. Verify the release and install it in Maven Local.
+Use JDK 21, Android SDK Platform 36.1, and Android SDK Build-Tools 36.0.0 to build the library. Before the first release, verify ownership of `io.github.naoki-deva` in the [Central Portal](https://central.sonatype.com/), generate a Portal user token, and distribute the public part of your OpenPGP signing key to a [keyserver supported by Maven Central](https://central.sonatype.org/publish/requirements/gpg/#distributing-your-public-key).
+
+Provide the following environment variables from your local secret store or CI secrets.
+
+| Variable | Value |
+| --- | --- |
+| `ORG_GRADLE_PROJECT_mavenCentralUsername` | Central Portal token username |
+| `ORG_GRADLE_PROJECT_mavenCentralPassword` | Central Portal token password |
+| `ORG_GRADLE_PROJECT_signingInMemoryKey` | ASCII-armored exported private key, including the armor lines |
+| `ORG_GRADLE_PROJECT_signingInMemoryKeyPassword` | Private key passphrase, if the key is protected |
+| `ORG_GRADLE_PROJECT_signingInMemoryKeyId` | Signing key ID, when needed to select a signing subkey |
+
+Set the release version in `nipekglassopen/build.gradle.kts` and update the dependency example above. Run the verification and local publication tasks before uploading.
 
 ```sh
 ./gradlew :nipekglassopen:testDebugUnitTest :nipekglassopen:lintRelease \
-  :nipekglassopen:publishReleasePublicationToMavenLocal
+  :nipekglassopen:publishToMavenLocal
 ```
-
-Create a GitHub release from the verified commit. JitPack uses the release tag as the Maven version and publishes the release AAR, sources JAR, and dependency metadata. Select the tag on [JitPack](https://jitpack.io/#naoki-deva/NiPEKGlassOpen) to check the build log, then resolve that tag from a separate Android project using the installation snippet.
 
 ## License
 
