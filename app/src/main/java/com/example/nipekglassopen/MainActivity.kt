@@ -1,11 +1,11 @@
 package com.example.nipekglassopen
 
-import android.graphics.Color as AndroidColor
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
-import android.view.Gravity
+import android.view.LayoutInflater
+import android.view.View
 import android.widget.FrameLayout
-import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -38,6 +38,9 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.core.graphics.toColorInt
+import java.util.Locale
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -79,7 +82,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun NiPEKGlassShowcaseApp() {
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
 
     val navItems = remember {
         listOf(
@@ -91,6 +94,9 @@ private fun NiPEKGlassShowcaseApp() {
             },
             NiPEKGlassNavItem(label = "View XML") { selected ->
                 NavDotLabel("◈", selected)
+            },
+            NiPEKGlassNavItem(label = "Diagnostics") { selected ->
+                NavDotLabel("◎", selected)
             }
         )
     }
@@ -115,7 +121,8 @@ private fun NiPEKGlassShowcaseApp() {
                 when (selectedTab) {
                     0 -> FigmaSpecPlaygroundScreen()
                     1 -> VersatileComponentsScreen()
-                    else -> AndroidViewInteropScreen()
+                    2 -> AndroidViewInteropScreen()
+                    else -> GlassDiagnostics()
                 }
             }
 
@@ -225,14 +232,14 @@ private fun DeepAuroraBackdrop() {
 
 @Composable
 private fun FigmaSpecPlaygroundScreen() {
-    var frost by remember { mutableFloatStateOf(NiPEKGlassDefaults.FROST) }
-    var weight by remember { mutableFloatStateOf(NiPEKGlassDefaults.WEIGHT) }
-    var refraction by remember { mutableFloatStateOf(NiPEKGlassDefaults.REFRACTION) }
-    var depth by remember { mutableFloatStateOf(NiPEKGlassDefaults.DEPTH) }
-    var dispersion by remember { mutableFloatStateOf(NiPEKGlassDefaults.DISPERSION) }
-    var lightAngle by remember { mutableFloatStateOf(NiPEKGlassDefaults.LIGHT_ANGLE) }
-    var lightIntensity by remember { mutableFloatStateOf(NiPEKGlassDefaults.LIGHT_INTENSITY) }
-    var sizeDp by remember { mutableFloatStateOf(220f) }
+    var frost by rememberSaveable { mutableFloatStateOf(NiPEKGlassDefaults.FROST) }
+    var weight by rememberSaveable { mutableFloatStateOf(NiPEKGlassDefaults.WEIGHT) }
+    var refraction by rememberSaveable { mutableFloatStateOf(NiPEKGlassDefaults.REFRACTION) }
+    var depth by rememberSaveable { mutableFloatStateOf(NiPEKGlassDefaults.DEPTH) }
+    var dispersion by rememberSaveable { mutableFloatStateOf(NiPEKGlassDefaults.DISPERSION) }
+    var lightAngle by rememberSaveable { mutableFloatStateOf(NiPEKGlassDefaults.LIGHT_ANGLE) }
+    var lightIntensity by rememberSaveable { mutableFloatStateOf(NiPEKGlassDefaults.LIGHT_INTENSITY) }
+    var sizeDp by rememberSaveable { mutableFloatStateOf(220f) }
 
     Column(
         modifier = Modifier
@@ -343,7 +350,7 @@ private fun OpticalSlider(
         ) {
             Text(label, color = Color.White.copy(alpha = 0.9f), fontSize = 12.sp)
             Text(
-                text = String.format("%.1f", value),
+                text = String.format(Locale.getDefault(), "%.1f", value),
                 color = Color.White,
                 fontWeight = FontWeight.Medium,
                 fontSize = 12.sp
@@ -364,7 +371,7 @@ private fun OpticalSlider(
 
 @Composable
 private fun VersatileComponentsScreen() {
-    var tapCount by remember { mutableIntStateOf(0) }
+    var tapCount by rememberSaveable { mutableIntStateOf(0) }
 
     Column(
         modifier = Modifier
@@ -514,83 +521,19 @@ private fun AndroidViewInteropScreen() {
                 .fillMaxWidth()
                 .height(280.dp),
             factory = { ctx ->
-                val container = FrameLayout(ctx)
-                val bgView = android.view.View(ctx).apply {
-                    background = GradientDrawable(
-                        GradientDrawable.Orientation.TL_BR,
-                        intArrayOf(
-                            AndroidColor.parseColor("#FF6B6B"),
-                            AndroidColor.parseColor("#FFD93D"),
-                            AndroidColor.parseColor("#4D96FF")
-                        )
-                    ).apply {
-                        cornerRadius = 24f * resources.displayMetrics.density
-                    }
+                val container = FrameLayout(ctx).apply {
+                    LayoutInflater.from(ctx).inflate(R.layout.glass_view_example, this, true)
                 }
-                container.addView(
-                    bgView,
-                    FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.MATCH_PARENT,
-                        FrameLayout.LayoutParams.MATCH_PARENT
-                    )
-                )
-
-                val glassCard = NiPEKGlassLayout(ctx).apply {
-                    setBackdropView(bgView)
-                    frost = 12f
-                    weight = NiPEKGlassWeight.Regular
-                    cornerRadiusPx = 20f * resources.displayMetrics.density
-                    addView(
-                        TextView(ctx).apply {
-                            text = "NiPEKGlassLayout (View API)\nFlost=12, Refraction=71, Depth=20"
-                            setTextColor(AndroidColor.WHITE)
-                            textSize = 14f
-                            gravity = Gravity.CENTER
-                        },
-                        FrameLayout.LayoutParams(
-                            FrameLayout.LayoutParams.MATCH_PARENT,
-                            FrameLayout.LayoutParams.MATCH_PARENT
-                        )
-                    )
+                val backdrop = container.findViewById<View>(R.id.glass_example_backdrop)
+                backdrop.background = GradientDrawable(
+                    GradientDrawable.Orientation.TL_BR,
+                    intArrayOf("#FF6B6B".toColorInt(), "#FFD93D".toColorInt(), "#4D96FF".toColorInt())
+                ).apply { cornerRadius = 24f * ctx.resources.displayMetrics.density }
+                container.findViewById<NiPEKGlassLayout>(R.id.glass_example_card).setBackdropView(backdrop)
+                container.findViewById<NiPEKGlassButtonView>(R.id.glass_example_button).apply {
+                    setBackdropView(backdrop)
+                    setOnClickListener { Toast.makeText(ctx, R.string.view_button_example, Toast.LENGTH_SHORT).show() }
                 }
-                val cardLp = FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    (110 * ctx.resources.displayMetrics.density).toInt(),
-                    Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                ).apply {
-                    val m = (24 * ctx.resources.displayMetrics.density).toInt()
-                    setMargins(m, m, m, 0)
-                }
-                container.addView(glassCard, cardLp)
-
-                val glassBtn = NiPEKGlassButtonView(ctx).apply {
-                    setBackdropView(bgView)
-                    frost = 16f
-                    weight = NiPEKGlassWeight.Medium
-                    pillShape = true
-                    addView(
-                        TextView(ctx).apply {
-                            text = "NiPEKGlassButtonView"
-                            setTextColor(AndroidColor.WHITE)
-                            textSize = 15f
-                            gravity = Gravity.CENTER
-                        },
-                        FrameLayout.LayoutParams(
-                            FrameLayout.LayoutParams.MATCH_PARENT,
-                            FrameLayout.LayoutParams.MATCH_PARENT
-                        )
-                    )
-                }
-                val btnLp = FrameLayout.LayoutParams(
-                    (220 * ctx.resources.displayMetrics.density).toInt(),
-                    (52 * ctx.resources.displayMetrics.density).toInt(),
-                    Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-                ).apply {
-                    val m = (28 * ctx.resources.displayMetrics.density).toInt()
-                    setMargins(0, 0, 0, m)
-                }
-                container.addView(glassBtn, btnLp)
-
                 container
             }
         )

@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<merge xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+
+    <View
+        android:id="@+id/glass_example_backdrop"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <glass.nipek.open.view.NiPEKGlassLayout
+        android:id="@+id/glass_example_card"
+        android:layout_width="match_parent"
+        android:layout_height="110dp"
+        android:layout_marginHorizontal="24dp"
+        android:layout_marginTop="20dp"
+        app:nipekBaseColor="system"
+        app:nipekCornerRadius="20dp"
+        app:nipekFrost="12">
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:gravity="center"
+            android:text="@string/view_surface_example"
+            android:textColor="@android:color/white"
+            android:textSize="14sp" />
+    </glass.nipek.open.view.NiPEKGlassLayout>
+
+    <glass.nipek.open.view.NiPEKGlassButtonView
+        android:id="@+id/glass_example_button"
+        android:layout_width="220dp"
+        android:layout_height="52dp"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginBottom="28dp"
+        android:contentDescription="@string/view_button_example"
+        app:nipekFrost="16"
+        app:nipekPillShape="true"
+        app:nipekWeight="1.25">
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:gravity="center"
+            android:importantForAccessibility="no"
+            android:text="@string/view_button_example"
+            android:textColor="@android:color/white"
+            android:textSize="15sp" />
+    </glass.nipek.open.view.NiPEKGlassButtonView>
+</merge>

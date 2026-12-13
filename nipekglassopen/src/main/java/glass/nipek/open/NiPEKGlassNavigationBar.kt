@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -162,6 +164,7 @@ fun NiPEKGlassNavigationBar(
     require(items.size in 1..5) { "NiPEKGlassNavigationBar supports 1 to 5 items (got ${items.size})." }
 
     val count = items.size
+    val destinations = items.map { it.label to it.contentDescription }
     val selected = selectedIndex.coerceIn(items.indices)
     val latestOnSelect by rememberUpdatedState(onSelect)
     val direction = LocalLayoutDirection.current
@@ -206,12 +209,17 @@ fun NiPEKGlassNavigationBar(
         }
     }
     val baseSpec = style.baseSpec ?: LocalNiPEKGlassSpec.current
-    val selectedSpec = style.selectedSpec ?: baseSpec.copy(frost = 26f, weight = baseSpec.weight * 1.25f)
+    val selectedSpec = style.selectedSpec ?: baseSpec.copy(
+        frost = maxOf(26f, baseSpec.frost.takeIf(Float::isFinite)?.plus(14f) ?: 26f),
+        weight = baseSpec.weight * 1.25f
+    )
     val baseColor = resolveNiPEKContentColor(style.contentColor, baseSpec, highContrast)
+    val automaticContent = style.contentColor == Color.Unspecified &&
+        NiPEKGlassShaderEngine.allowsAutomaticContrast(baseSpec)
     val selectedColor = if (highContrast) baseColor.copy(alpha = 1f) else baseColor
     val unselectedColor = if (highContrast) selectedColor else {
         style.unselectedContentColor.takeUnless { it == Color.Unspecified }
-            ?: selectedColor.copy(alpha = selectedColor.alpha * 0.78f)
+            ?: if (automaticContent) selectedColor else selectedColor.copy(alpha = selectedColor.alpha * 0.78f)
     }
     val selectionOutline = if (highContrast) Modifier.border(2.dp, selectedColor, style.indicatorShape) else Modifier
 
@@ -233,7 +241,7 @@ fun NiPEKGlassNavigationBar(
                         dragPreview = tabPosition(localX, coordinates.size.width, count, direction).roundToInt()
                     }
                 }
-                .pointerInput(count, direction) {
+                .pointerInput(destinations, selected, direction) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         val longPress = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
@@ -246,7 +254,7 @@ fun NiPEKGlassNavigationBar(
                             while (true) {
                                 val event = awaitPointerEvent(PointerEventPass.Initial)
                                 val change = event.changes.firstOrNull { it.id == longPress.id } ?: break
-                                if (change.isConsumed) break
+                                if (change.isConsumed || event.changes.any { it.id != longPress.id && it.pressed }) break
                                 fingerInWindow = coordinates.localToWindow(change.position)
                                 position = tabPosition(change.position.x, size.width, count, direction)
                                 dragPreview = position.roundToInt()
@@ -306,18 +314,21 @@ fun NiPEKGlassNavigationBar(
                 val previewIndex = if (dragPreview >= 0) dragPreview else selected
                 items.forEachIndexed { index, item ->
                     val tabColor = if (index == previewIndex) selectedColor else unselectedColor
+                    val interactions = remember { MutableInteractionSource() }
+                    val focused by interactions.collectIsFocusedAsState()
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
                             .selectable(
                                 selected = index == selected,
-                                interactionSource = null,
+                                interactionSource = interactions,
                                 indication = null,
                                 role = Role.Tab,
                                 onClick = { latestOnSelect(index) }
                             )
-                            .semantics { contentDescription = item.contentDescription },
+                            .semantics { contentDescription = item.contentDescription }
+                            .then(if (focused) Modifier.border(2.dp, tabColor, style.indicatorShape) else Modifier),
                         contentAlignment = Alignment.Center
                     ) {
                         CompositionLocalProvider(LocalContentColor provides tabColor) {

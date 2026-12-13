@@ -13,3 +13,8 @@
 .externalNativeBuild
 .cxx
 local.properties
+
+# Kotlin and auxiliary Gradle modules
+/.kotlin/
+/benchmark/build/
+/compatibility-fixture/build/

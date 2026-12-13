@@ -96,6 +96,17 @@ internal fun rememberGlassAccessibility(): GlassAccessibilitySettings {
     return settings
 }
 
+// A small margin protects the threshold when half precision and 8-bit output round the result.
+internal fun contrastLuminanceLimit(foreground: Color): Float {
+    if (foreground == Color.Unspecified) return -1f
+    val luminance = foreground.convert(ColorSpaces.Srgb).luminance()
+    return if (luminance >= 0.179f) {
+        ((luminance + 0.05f) / 4.55f - 0.05f).coerceIn(0f, 1f)
+    } else {
+        1f + (4.55f * (luminance + 0.05f) - 0.05f).coerceIn(0f, 1f)
+    }
+}
+
 internal fun contrastSurfaceColor(foreground: Color): Color = when {
     // At this luminance both pure black and pure white have a contrast ratio above 4.5:1.
     foreground == Color.Unspecified -> Color(0xFF757575)

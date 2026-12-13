@@ -10,6 +10,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -33,6 +34,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
@@ -142,7 +144,7 @@ fun NiPEKGlassButton(
         pressedScale = pressedScale,
         reduceMotion = reduceMotion
     ) {
-        if (!loading) leadingIcon?.invoke()
+        leadingIcon?.invoke()
         Text(text)
     }
 }
@@ -250,9 +252,16 @@ internal fun NiPEKGlassActionButton(
         val width = if (pressing || isFocused) 3.dp else 1.dp
         Modifier.border(width, resolvedContentColor, shape)
     } else {
-        overlay
+        if (isFocused) overlay.border(2.dp, baseContentColor, shape) else overlay
     }
     val loadingState = if (loading) stringResource(R.string.nipek_glass_loading) else null
+    val direction = LocalLayoutDirection.current
+    val startPadding = if (direction == androidx.compose.ui.unit.LayoutDirection.Ltr) {
+        contentPadding.calculateLeftPadding(direction)
+    } else {
+        contentPadding.calculateRightPadding(direction)
+    }
+    val indicatorFitsInPadding = startPadding >= 20.dp
 
     CompositionLocalProvider(
         LocalContentColor provides resolvedContentColor,
@@ -261,7 +270,7 @@ internal fun NiPEKGlassActionButton(
             color = resolvedContentColor
         )
     ) {
-        Row(
+        Box(
             modifier = modifier
                 .minimumInteractiveComponentSize()
                 .clickable(interactions, indication = null, enabled = interactive, role = Role.Button, onClick = onClick)
@@ -283,30 +292,38 @@ internal fun NiPEKGlassActionButton(
                     height = Dp.Unspecified,
                     width = width,
                     animatedSpec = surfaceSpec,
-                    contentColor = contentColor
+                    contentColor = contentColor,
+                    automaticForeground = baseContentColor.takeIf { contentColor == Color.Unspecified && enabled }
+                        ?: Color.Unspecified
                 )
-                .then(rim)
-                .padding(contentPadding),
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.CenterVertically
+                .then(rim),
+            contentAlignment = Alignment.Center,
+            propagateMinConstraints = true
         ) {
-            if (loading) {
-                if (motion) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp).clearAndSetSemantics {},
-                        color = resolvedContentColor,
-                        strokeWidth = 2.dp
-                    )
-                } else {
-                    CircularProgressIndicator(
-                        progress = { 0.25f },
-                        modifier = Modifier.size(16.dp).clearAndSetSemantics {},
-                        color = resolvedContentColor,
-                        strokeWidth = 2.dp
-                    )
-                }
+            Row(
+                modifier = Modifier.padding(contentPadding),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (loading && !indicatorFitsInPadding) GlassLoadingIndicator(motion, resolvedContentColor)
+                content()
             }
-            content()
+            if (loading && indicatorFitsInPadding) {
+                GlassLoadingIndicator(
+                    motion, resolvedContentColor,
+                    Modifier.align(Alignment.CenterStart).padding(start = 2.dp)
+                )
+            }
         }
+    }
+}
+
+@Composable
+private fun GlassLoadingIndicator(motion: Boolean, color: Color, modifier: Modifier = Modifier) {
+    val indicator = modifier.size(16.dp).clearAndSetSemantics {}
+    if (motion) {
+        CircularProgressIndicator(modifier = indicator, color = color, strokeWidth = 2.dp)
+    } else {
+        CircularProgressIndicator(progress = { 0.25f }, modifier = indicator, color = color, strokeWidth = 2.dp)
     }
 }

@@ -56,6 +56,7 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.tooling)
 
     testImplementation(libs.junit)
+    androidTestImplementation(project(":compatibility-fixture"))
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
@@ -69,7 +70,7 @@ mavenPublishing {
             javadocJar = JavadocJar.Dokka("dokkaGeneratePublicationHtml")
         )
     )
-    coordinates("io.github.naoki-deva", "nipek-glass-open", "1.0.0")
+    coordinates("io.github.naoki-deva", "nipek-glass-open", providers.gradleProperty("nipekGlassVersion").getOrElse("1.1.0-SNAPSHOT"))
     publishToMavenCentral(automaticRelease = false)
     signAllPublications()
 

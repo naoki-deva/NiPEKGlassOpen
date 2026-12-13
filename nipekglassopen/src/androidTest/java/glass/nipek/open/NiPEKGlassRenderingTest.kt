@@ -63,6 +63,138 @@ class NiPEKGlassRenderingTest {
     )
 
     @Test
+    fun unspecifiedForegroundRetainsContrastOnAnOppositeThemeBackdrop(): Unit = launch().use { scenario ->
+        val invert = mutableStateOf(false)
+        lateinit var host: ComposeView
+        scenario.onActivity { activity ->
+            host = ComposeView(activity).apply {
+                setContent {
+                    val darkTheme = androidx.compose.foundation.isSystemInDarkTheme()
+                    val opposite = darkTheme != invert.value
+                    NiPEKGlassBackdrop(
+                        modifier = Modifier.fillMaxSize(),
+                        background = { Box(Modifier.matchParentSize().background(if (opposite) Color.White else Color.Black)) }
+                    ) {
+                        NiPEKGlassSurface(width = 120.dp, height = 100.dp) {}
+                    }
+                }
+            }
+            activity.setContentView(host)
+        }
+        var darkTheme = false
+        scenario.onActivity { activity ->
+            darkTheme = activity.resources.configuration.uiMode and 0x30 == 0x20
+        }
+        val foreground = if (darkTheme) 0xFFF8FAFC.toInt() else 0xFF0F172A.toInt()
+        fun assertReadable(pixel: Int): Boolean {
+            val textLuminance = AndroidColor.luminance(foreground)
+            val backgroundLuminance = AndroidColor.luminance(pixel)
+            return (maxOf(textLuminance, backgroundLuminance) + 0.05) /
+                (minOf(textLuminance, backgroundLuminance) + 0.05) >= 4.5
+        }
+        assertSample(scenario, host, 60, 50, "Surface must be readable over the opposite theme") {
+            assertReadable(it) && it != AndroidColor.WHITE && it != AndroidColor.BLACK
+        }
+        scenario.onActivity { invert.value = true }
+        assertSample(scenario, host, 60, 50, "Matching background must remain readable", ::assertReadable)
+    }
+
+    @Test
+    fun composeSamplesScaledAndRotatedBackdrops(): Unit = launch().use { scenario ->
+        val scale = mutableStateOf(1f)
+        val rotation = mutableStateOf(0f)
+        lateinit var host: ComposeView
+        scenario.onActivity { activity ->
+            host = ComposeView(activity).apply {
+                setContent {
+                    val state = rememberNiPEKGlassState()
+                    Box(Modifier.fillMaxSize()) {
+                        Box(
+                            Modifier.size(120.dp).graphicsLayer {
+                                scaleX = scale.value
+                                rotationZ = rotation.value
+                                transformOrigin = if (rotationZ == 0f) {
+                                    androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
+                                } else {
+                                    androidx.compose.ui.graphics.TransformOrigin.Center
+                                }
+                            }.nipekGlassSource(state).drawBehind {
+                                drawRect(Color.Red)
+                                drawRect(Color.Blue, topLeft = Offset(size.width / 2f, 0f))
+                            }
+                        )
+                        Box(Modifier.size(220.dp, 100.dp).background(Color.Yellow))
+                        Box(Modifier.size(220.dp, 100.dp).nipekGlass(clearSpec, state = state))
+                    }
+                }
+            }
+            activity.setContentView(host)
+        }
+        assertPixel(scenario, host, 90, 50, AndroidColor.BLUE)
+        scenario.onActivity { scale.value = 2f }
+        assertPixel(scenario, host, 90, 50, AndroidColor.RED)
+        assertPixel(scenario, host, 150, 50, AndroidColor.BLUE)
+        scenario.onActivity {
+            scale.value = 1f
+            rotation.value = 180f
+        }
+        assertPixel(scenario, host, 90, 50, AndroidColor.RED)
+        assertPixel(scenario, host, 30, 50, AndroidColor.BLUE)
+    }
+
+    @Test
+    fun viewDrawsTintWhenUsingASoftwareCanvas(): Unit = launch().use { scenario ->
+        scenario.onActivity { activity ->
+            val glass = NiPEKGlassLayout(activity).apply {
+                spec = NiPEKGlassSpec(baseColor = NiPEKGlassBaseColor.Tinted(Color.Red))
+                layout(0, 0, 100, 100)
+            }
+            val bitmap = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+            glass.draw(android.graphics.Canvas(bitmap))
+            val pixel = bitmap.getPixel(50, 50)
+            assertTrue(AndroidColor.alpha(pixel) > 0)
+            assertTrue(AndroidColor.red(pixel) > AndroidColor.green(pixel))
+            bitmap.recycle()
+        }
+    }
+
+    @Test
+    fun outlinedTextReplacesTheRefractiveGlyphOnAndroid16(): Unit = launch().use { scenario ->
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 36)
+        val key = "high_text_contrast_enabled"
+        val resolver = instrumentation.targetContext.contentResolver
+        val original = Settings.Secure.getString(resolver, key)
+        lateinit var host: ComposeView
+        try {
+            writeSystemSetting { Settings.Secure.putString(resolver, key, "0") }
+            scenario.onActivity { activity ->
+                host = ComposeView(activity).apply {
+                    setContent {
+                        NiPEKGlassBackdrop(
+                            modifier = Modifier.fillMaxSize(),
+                            background = { Box(Modifier.matchParentSize().background(Color.Red)) }
+                        ) {
+                            Box(Modifier.size(80.dp).background(Color.Yellow))
+                            NiPEKGlassText("█", clearSpec, width = 80.dp, height = 80.dp, fontSize = 52.sp)
+                        }
+                    }
+                }
+                activity.setContentView(host)
+            }
+            assertPixel(scenario, host, 10, 30, AndroidColor.RED)
+            writeSystemSetting { Settings.Secure.putString(resolver, key, "1") }
+            assertSample(scenario, host, 10, 30, "Text outline must use the platform text path") {
+                val red = AndroidColor.red(it)
+                val green = AndroidColor.green(it)
+                val blue = AndroidColor.blue(it)
+                maxOf(red, green, blue) - minOf(red, green, blue) <= 6
+            }
+        } finally {
+            writeSystemSetting { Settings.Secure.putString(resolver, key, original) }
+        }
+    }
+
+    @Test
     fun systemContrastUpdatesAttachedComposeAndViewSurfaces(): Unit = launch().use { scenario ->
         val resolver = instrumentation.targetContext.contentResolver
         val key = "contrast_level" // Android's color contrast setting. Production uses UiModeManager.
@@ -125,9 +257,9 @@ class NiPEKGlassRenderingTest {
             button.isPressed = true
         }
         assertEventually {
-            var compressed = false
-            scenario.onActivity { compressed = button.scaleX < 0.8f }
-            compressed
+            var expanded = false
+            scenario.onActivity { expanded = button.scaleX > 0.8f }
+            expanded
         }
         setScale(0f)
         assertEventually {
@@ -225,6 +357,10 @@ class NiPEKGlassRenderingTest {
             .inflate(TestR.layout.nipek_glass_base_colors, null) as FrameLayout
         val system = layout.getChildAt(0) as NiPEKGlassLayout
         val tinted = layout.getChildAt(1) as NiPEKGlassLayout
+        val button = layout.getChildAt(2) as NiPEKGlassButtonView
+        assertEquals(Color.Green, button.spec.tint)
+        assertEquals(0.965f, button.pressedScale, 0f)
+        assertTrue(button.reduceMotion)
         assertEquals(NiPEKGlassBaseColor.System, system.spec.baseColor)
         assertEquals(NiPEKGlassBaseColor.Tinted(Color(0x803366FF)), tinted.spec.baseColor)
     }
@@ -438,9 +574,9 @@ class NiPEKGlassRenderingTest {
             button.isPressed = true
         }
         assertEventually {
-            var compressed = false
-            scenario.onActivity { compressed = button.scaleX < 0.8f }
-            compressed
+            var expanded = false
+            scenario.onActivity { expanded = button.scaleX > 0.8f }
+            expanded
         }
         scenario.onActivity {
             button.updateSpec { depth = 35f }
@@ -495,8 +631,23 @@ class NiPEKGlassRenderingTest {
         expected: Int,
         tolerance: Int = 0
     ) {
+        assertSample(scenario, view, xDp, yDp, "Expected ${expected.toUInt().toString(16)}") { actual ->
+            (0..24 step 8).all { shift ->
+                kotlin.math.abs(((actual ushr shift) and 255) - ((expected ushr shift) and 255)) <= tolerance
+            }
+        }
+    }
+
+    private fun assertSample(
+        scenario: ActivityScenario<NiPEKGlassTestActivity>,
+        view: View,
+        xDp: Int,
+        yDp: Int,
+        message: String,
+        matches: (Int) -> Boolean
+    ) {
         var sampledColor: Int? = null
-        assertEventually({ "Expected ${expected.toUInt().toString(16)}; sampled ${sampledColor?.toUInt()?.toString(16)}" }) {
+        assertEventually({ "$message; sampled ${sampledColor?.toUInt()?.toString(16)}" }) {
             val result = AtomicInteger(-1)
             val copied = CountDownLatch(1)
             val bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
@@ -514,11 +665,7 @@ class NiPEKGlassRenderingTest {
             assertTrue(copied.await(2, TimeUnit.SECONDS))
             if (result.get() == PixelCopy.SUCCESS) sampledColor = bitmap.getPixel(0, 0)
             bitmap.recycle()
-            sampledColor?.let { actual ->
-                (0..24 step 8).all { shift ->
-                    kotlin.math.abs(((actual ushr shift) and 255) - ((expected ushr shift) and 255)) <= tolerance
-                }
-            } == true
+            sampledColor?.let(matches) == true
         }
     }
 

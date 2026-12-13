@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Matrix
+import android.graphics.LinearGradient
+import android.graphics.Shader
 import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.RenderNode
@@ -31,6 +33,9 @@ import glass.nipek.open.NiPEKGlassSpec
 import glass.nipek.open.R
 import glass.nipek.open.contrastSurfaceColor
 import glass.nipek.open.forRendering
+import glass.nipek.open.traceGlass
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.math.min
 
 /**
@@ -114,6 +119,16 @@ open class NiPEKGlassLayout @JvmOverloads constructor(
     private var highContrast = false
     private var stopObservingAccessibility: (() -> Unit)? = null
     private val contrastPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val fallbackPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var fallbackKey: FallbackKey? = null
+    private var fallbackFill: Shader? = null
+    private var fallbackRim: Shader? = null
+
+    private data class FallbackKey(val spec: NiPEKGlassSpec, val dark: Boolean, val w: Int, val h: Int)
+
+    private val isDark: Boolean
+        get() = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
 
     private val preDrawListener = ViewTreeObserver.OnPreDrawListener {
         if (!highContrast && canObserveBackdrop()) {
@@ -253,8 +268,29 @@ open class NiPEKGlassLayout @JvmOverloads constructor(
 
     override fun onDraw(canvas: Canvas) {
         if (width > 0 && height > 0 && !capturingBackdrop) {
-            if (highContrast) drawContrastSurface(canvas)
-            else if (canvas.isHardwareAccelerated) resolveBackdropView()?.let { drawGlass(canvas, it) }
+            val drawSpec = renderingSpec
+            val foreground = if (this is NiPEKGlassButtonView &&
+                NiPEKGlassShaderEngine.allowsAutomaticContrast(drawSpec)
+            ) findLabelColor(this)?.takeIf { it.alpha == 1f } ?: Color.Unspecified else Color.Unspecified
+            val backdrop = if (canvas.isHardwareAccelerated && !highContrast) resolveBackdropView() else null
+            when {
+                highContrast -> drawContrastSurface(canvas)
+                backdrop != null && drawGlass(canvas, backdrop, drawSpec, foreground) -> Unit
+                foreground != Color.Unspecified -> drawContrastSurface(canvas)
+                else -> drawFallback(canvas, drawSpec)
+            }
+            if (!highContrast && isFocused && isEnabled && isClickable) {
+                val w = width.toFloat()
+                val h = height.toFloat()
+                val inset = resources.displayMetrics.density.coerceAtMost(min(w, h) / 4f)
+                val radius = (resolvedRadiusPx(w, h) - inset).coerceAtLeast(0f)
+                contrastPaint.style = Paint.Style.STROKE
+                contrastPaint.strokeWidth = inset * 2f
+                contrastPaint.color = (foreground.takeUnless { it == Color.Unspecified }
+                    ?: if (isDark) Color.White else Color.Black).toArgb()
+                canvas.drawRoundRect(inset, inset, w - inset, h - inset, radius, radius, contrastPaint)
+                contrastPaint.style = Paint.Style.FILL
+            }
         }
         super.onDraw(canvas)
     }
@@ -297,8 +333,47 @@ open class NiPEKGlassLayout @JvmOverloads constructor(
         return null
     }
 
-    private fun drawGlass(canvas: Canvas, targetBackdrop: View) {
-        val spec = renderingSpec
+    private fun drawFallback(canvas: Canvas, spec: NiPEKGlassSpec) {
+        val key = FallbackKey(spec, isDark, width, height)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (fallbackKey != key) {
+            val tint = NiPEKGlassShaderEngine.resolveBaseTintColor(spec, key.dark)
+            val alpha = NiPEKGlassShaderEngine.resolveTintAlpha(spec, key.dark)
+            val strength = (spec.baseColor as? NiPEKGlassBaseColor.Tinted)?.color?.alpha ?: 1f
+            val light = (spec.lightIntensity / 100f).coerceIn(0f, 2f)
+            val direction = (spec.lightAngle % 360f) * (Math.PI.toFloat() / 180f)
+            val span = maxOf(w, h) * 0.55f
+            val x = sin(direction) * span
+            val y = -cos(direction) * span
+            fun gradient(colors: IntArray): Shader = LinearGradient(
+                w / 2 + x, h / 2 + y, w / 2 - x, h / 2 - y, colors, null, Shader.TileMode.CLAMP
+            )
+            fallbackFill = gradient(intArrayOf(
+                tint.copy(alpha = (alpha + 0.10f * light * strength).coerceIn(0f, 0.7f)).toArgb(),
+                tint.copy(alpha = (alpha * 0.7f).coerceIn(0f, 0.55f)).toArgb(),
+                tint.copy(alpha = (alpha + 0.04f * light * strength).coerceIn(0f, 0.65f)).toArgb()
+            ))
+            fallbackRim = gradient(intArrayOf(
+                Color.White.copy(alpha = (0.55f * light).coerceIn(0f, 0.85f)).toArgb(),
+                Color.White.copy(alpha = (0.10f * light).coerceIn(0f, 0.35f)).toArgb(),
+                Color.White.copy(alpha = (0.34f * light).coerceIn(0f, 0.65f)).toArgb()
+            ))
+            fallbackKey = key
+        }
+        val radius = resolvedRadiusPx(w, h)
+        fallbackPaint.style = Paint.Style.FILL
+        fallbackPaint.shader = fallbackFill
+        canvas.drawRoundRect(0f, 0f, w, h, radius, radius, fallbackPaint)
+        fallbackPaint.style = Paint.Style.STROKE
+        fallbackPaint.strokeWidth = 1.25f * spec.weight.coerceIn(0.4f, 2.2f) * resources.displayMetrics.density
+        fallbackPaint.shader = fallbackRim
+        canvas.drawRoundRect(0f, 0f, w, h, radius, radius, fallbackPaint)
+    }
+
+    private fun drawGlass(
+        canvas: Canvas, targetBackdrop: View, spec: NiPEKGlassSpec, foreground: Color
+    ): Boolean {
         val density = resources.displayMetrics.density
         val pad = NiPEKGlassShaderEngine.computePaddingPx(spec, density)
         val paddedW = (width + pad * 2).coerceAtLeast(4)
@@ -313,16 +388,18 @@ open class NiPEKGlassLayout @JvmOverloads constructor(
             paddedH != lastPaddedH
 
         if (needsRecord) {
-            backdropNode.setPosition(0, 0, paddedW, paddedH)
-            val recordingCanvas = backdropNode.beginRecording(paddedW, paddedH)
-            capturingBackdrop = true
-            try {
-                recordingCanvas.translate(pad.toFloat(), pad.toFloat())
-                recordingCanvas.concat(backdropToGlass)
-                drawBackdrop(recordingCanvas, targetBackdrop, this)
-            } finally {
-                capturingBackdrop = false
-                backdropNode.endRecording()
+            traceGlass("NiPEKGlass.recordViewSource") {
+                backdropNode.setPosition(0, 0, paddedW, paddedH)
+                val recordingCanvas = backdropNode.beginRecording(paddedW, paddedH)
+                capturingBackdrop = true
+                try {
+                    recordingCanvas.translate(pad.toFloat(), pad.toFloat())
+                    recordingCanvas.concat(backdropToGlass)
+                    drawBackdrop(recordingCanvas, targetBackdrop, this)
+                } finally {
+                    capturingBackdrop = false
+                    backdropNode.endRecording()
+                }
             }
             lastBackdrop = targetBackdrop
             lastBackdropWidth = targetBackdrop.width
@@ -333,8 +410,6 @@ open class NiPEKGlassLayout @JvmOverloads constructor(
             backdropDirty = false
         }
 
-        val isDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-            Configuration.UI_MODE_NIGHT_YES
         val r = resolvedRadiusPx(width.toFloat(), height.toFloat())
         if (cornerRadii.topRight != r) cornerRadii = NiPEKCornerRadiiPx(r, r, r, r)
 
@@ -348,8 +423,9 @@ open class NiPEKGlassLayout @JvmOverloads constructor(
             layerHeightPx = paddedH.toFloat(),
             cornerRadii = cornerRadii,
             density = density,
-            isSystemDark = isDark
-        )
+            isSystemDark = isDark,
+            automaticForeground = foreground
+        ) ?: return false
         if (lastAppliedEffect !== renderEffect) {
             backdropNode.setRenderEffect(renderEffect)
             lastAppliedEffect = renderEffect
@@ -358,11 +434,12 @@ open class NiPEKGlassLayout @JvmOverloads constructor(
         canvas.withTranslation(-pad.toFloat(), -pad.toFloat()) {
             drawRenderNode(backdropNode)
         }
+        return true
     }
 
     private fun resolveBackdropView(): View? {
         val target = explicitBackdropView
-        if (target != null && target !== this && target.isShown && target.windowToken == windowToken &&
+        if (target != null && target !== this && target.isShown && target.isAttachedToWindow && target.windowToken == windowToken &&
             target.width > 0 && target.height > 0 && target.childOnPathTo(this) == null
         ) {
             return target

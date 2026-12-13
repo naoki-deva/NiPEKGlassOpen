@@ -11,7 +11,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
+import android.os.IBinder
+import androidx.compose.ui.graphics.Matrix
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
@@ -21,6 +22,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.GlobalPositionAwareModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.requireView
 import androidx.compose.ui.platform.InspectorInfo
 
 /**
@@ -31,7 +33,7 @@ import androidx.compose.ui.platform.InspectorInfo
 class NiPEKGlassState internal constructor(
     internal val sourceLayer: GraphicsLayer
 ) {
-    internal var sourcePositionInWindow by mutableStateOf<Offset?>(null)
+    internal var sourceGeometry by mutableStateOf<GlassGeometry?>(null)
     internal var isRecordingSource: Boolean = false
     internal var recordedSource: Modifier.Node? = null
 }
@@ -80,7 +82,8 @@ private data class NiPEKGlassSourceElement(
 private class NiPEKGlassSourceNode(
     private var state: NiPEKGlassState
 ) : Modifier.Node(), DrawModifierNode, GlobalPositionAwareModifierNode {
-    private var positionInWindow: Offset? = null
+    private val geometryReader = GlassGeometryReader()
+    private var geometry: GlassGeometry? = null
 
     fun updateState(newState: NiPEKGlassState) {
         clearSource()
@@ -89,18 +92,12 @@ private class NiPEKGlassSourceNode(
 
     override fun onDetach() {
         clearSource()
-        positionInWindow = null
+        geometry = null
     }
 
     override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
-        positionInWindow = if (coordinates.size.width > 0 && coordinates.size.height > 0) {
-            coordinates.localToWindow(Offset.Zero).takeIf { it.x.isFinite() && it.y.isFinite() }
-        } else {
-            null
-        }
-        if (state.recordedSource === this) {
-            state.sourcePositionInWindow = positionInWindow
-        }
+        geometry = geometryReader.read(coordinates, requireView().windowToken, geometry)
+        if (state.recordedSource === this) state.sourceGeometry = geometry
     }
 
     override fun ContentDrawScope.draw() {
@@ -109,28 +106,73 @@ private class NiPEKGlassSourceNode(
             return
         }
         if (!drawContext.canvas.nativeCanvas.isHardwareAccelerated || size.width <= 0f || size.height <= 0f) {
-            if (size.width <= 0f || size.height <= 0f) clearSource()
+            clearSource()
             drawContent()
             return
         }
         state.isRecordingSource = true
         try {
-            state.sourceLayer.record {
-                this@draw.drawContent()
+            traceGlass("NiPEKGlass.recordComposeSource") {
+                state.sourceLayer.record { this@draw.drawContent() }
             }
         } finally {
             state.isRecordingSource = false
         }
         state.recordedSource = this@NiPEKGlassSourceNode
-        state.sourcePositionInWindow = positionInWindow
+        state.sourceGeometry = geometry
         drawLayer(state.sourceLayer)
     }
 
     private fun clearSource() {
         if (state.recordedSource === this) {
             state.recordedSource = null
-            state.sourcePositionInWindow = null
+            state.sourceGeometry = null
         }
+    }
+}
+
+/** A snapshot is retained only when placement changes. It never retains LayoutCoordinates. */
+internal class GlassGeometry(
+    val window: IBinder,
+    val x: Float,
+    val y: Float,
+    val toScreen: Matrix? = null,
+    val fromScreen: Matrix? = null
+)
+
+internal class GlassGeometryReader {
+    private val scratch = Matrix()
+    private val inverse = Matrix()
+    private val product = Matrix()
+
+    fun read(coordinates: LayoutCoordinates, window: IBinder?, previous: GlassGeometry?): GlassGeometry? {
+        if (window == null || !coordinates.isAttached ||
+            coordinates.size.width <= 0 || coordinates.size.height <= 0
+        ) return null
+        scratch.reset()
+        coordinates.transformToScreen(scratch)
+        val m = scratch.values
+        if (!m.all(Float::isFinite)) return null
+        if (m[0] == 1f && m[5] == 1f && m[10] == 1f && m[15] == 1f &&
+            m[1] == 0f && m[2] == 0f && m[3] == 0f && m[4] == 0f && m[6] == 0f &&
+            m[7] == 0f && m[8] == 0f && m[9] == 0f && m[11] == 0f && m[14] == 0f
+        ) {
+            return if (previous?.window == window && previous.toScreen == null &&
+                previous.x == m[12] && previous.y == m[13]
+            ) previous else GlassGeometry(window, m[12], m[13])
+        }
+        if (previous?.window == window && previous.toScreen?.values?.contentEquals(m) == true) return previous
+
+        inverse.setFrom(scratch)
+        inverse.invert()
+        if (!inverse.values.all(Float::isFinite)) return null
+        // A singular matrix leaves Compose's inverse unchanged.
+        product.setFrom(scratch)
+        product *= inverse
+        if (!product.values[0].isFinite() || kotlin.math.abs(product.values[0] - 1f) > 0.01f ||
+            kotlin.math.abs(product.values[5] - 1f) > 0.01f
+        ) return null
+        return GlassGeometry(window, m[12], m[13], Matrix(m.copyOf()), Matrix(inverse.values.copyOf()))
     }
 }
 

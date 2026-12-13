@@ -15,7 +15,12 @@ internal data class NiPEKCornerRadiiPx(
     val topRight: Float,
     val bottomRight: Float,
     val topLeft: Float,
-    val bottomLeft: Float
+    val bottomLeft: Float,
+    val topRightY: Float = topRight,
+    val bottomRightY: Float = bottomRight,
+    val topLeftY: Float = topLeft,
+    val bottomLeftY: Float = bottomLeft,
+    val usesPath: Boolean = false
 ) {
     companion object {
         val Zero = NiPEKCornerRadiiPx(0f, 0f, 0f, 0f)
@@ -37,13 +42,19 @@ internal data class NiPEKCornerRadiiPx(
         }
 
         fun fromOutline(outline: Outline, size: Size): NiPEKCornerRadiiPx {
+            if (outline is Outline.Generic) return Zero.copy(usesPath = true)
             val rounded = (outline as? Outline.Rounded)?.roundRect ?: return Zero
-            val maxR = size.minDimension * 0.5f
+            val maxX = size.width * 0.5f
+            val maxY = size.height * 0.5f
             return NiPEKCornerRadiiPx(
-                topRight = rounded.topRightCornerRadius.x.coerceIn(0f, maxR),
-                bottomRight = rounded.bottomRightCornerRadius.x.coerceIn(0f, maxR),
-                topLeft = rounded.topLeftCornerRadius.x.coerceIn(0f, maxR),
-                bottomLeft = rounded.bottomLeftCornerRadius.x.coerceIn(0f, maxR)
+                topRight = rounded.topRightCornerRadius.x.coerceIn(0f, maxX),
+                bottomRight = rounded.bottomRightCornerRadius.x.coerceIn(0f, maxX),
+                topLeft = rounded.topLeftCornerRadius.x.coerceIn(0f, maxX),
+                bottomLeft = rounded.bottomLeftCornerRadius.x.coerceIn(0f, maxX),
+                topRightY = rounded.topRightCornerRadius.y.coerceIn(0f, maxY),
+                bottomRightY = rounded.bottomRightCornerRadius.y.coerceIn(0f, maxY),
+                topLeftY = rounded.topLeftCornerRadius.y.coerceIn(0f, maxY),
+                bottomLeftY = rounded.bottomLeftCornerRadius.y.coerceIn(0f, maxY)
             )
         }
     }

@@ -1,3 +1,10 @@
 <resources>
     <string name="app_name">NiPEK Glass Open</string>
+    <string name="view_surface_example">NiPEKGlassLayout (View API)\nFlost=12, Refraction=71, Depth=20</string>
+    <string name="view_button_example">NiPEKGlassButtonView</string>
+    <string name="diagnostics_frost">Flost %1$d</string>
+    <string name="diagnostics_surface">Glass surface %1$d</string>
+    <string name="diagnostics_swap">Swap</string>
+    <string name="diagnostics_loading">Preview</string>
+    <string name="diagnostics_toggle">Loading</string>
 </resources>

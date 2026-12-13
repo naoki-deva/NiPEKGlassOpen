@@ -73,7 +73,7 @@ fun NiPEKGlassGradientButton(
         pressedScale = pressedScale,
         reduceMotion = reduceMotion
     ) {
-        if (!loading) leadingIcon?.invoke()
+        leadingIcon?.invoke()
         Text(text)
     }
 }

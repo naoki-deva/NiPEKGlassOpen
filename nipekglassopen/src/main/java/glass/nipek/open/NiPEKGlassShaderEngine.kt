@@ -33,12 +33,16 @@ internal object NiPEKGlassShaderEngine {
         uniform float2 uSize;
         uniform float2 uLayerSize;
         uniform float4 uCornerRadii; // (topRight, bottomRight, topLeft, bottomLeft)
+        uniform float4 uCornerRadiiY;
+        uniform int uPathOutline;
         uniform float2 uLightDir;    // Normalized direction toward the light source
         uniform float4 uOpticsA;     // x=bezelWidth, y=refractScale, z=dispScale, w=intensity
         uniform float4 uOpticsB;     // x=rimWidth, y=weightScale, z=edgeDarkenScale, w=domeScale
         layout(color) uniform half4 uTintColor; // rgb + target veil alpha in .a
         uniform float4 uLumaProbe;  // x/y of the upper-left probe, x/y of the lower-right probe
         uniform int uAdaptiveBase;
+        // Negative disables correction. Values above one describe a dark foreground.
+        uniform float uContrastLimit;
 
         half4 sampleSafe(float2 coord) {
             float2 clamped = clamp(coord, float2(0.5), uLayerSize - float2(0.5));
@@ -72,21 +76,39 @@ internal object NiPEKGlassShaderEngine {
 
             // Analytic Rounded Box SDF + exact unit normal in a single pass.
             float2 s = float2(p.x >= 0.0 ? 1.0 : -1.0, p.y >= 0.0 ? 1.0 : -1.0);
-            float2 r2 = (p.x > 0.0) ? uCornerRadii.xy : uCornerRadii.zw;
-            float rx = (p.y < 0.0) ? r2.x : r2.y;
-            float2 q = abs(p) - halfSize + rx;
+            float2 radiusX = (p.x > 0.0) ? uCornerRadii.xy : uCornerRadii.zw;
+            float2 radiusY = (p.x > 0.0) ? uCornerRadiiY.xy : uCornerRadiiY.zw;
+            float2 radius = p.y < 0.0 ? float2(radiusX.x, radiusY.x) : float2(radiusX.y, radiusY.y);
+            float2 q = abs(p) - halfSize + radius;
+            float2 outside = abs(p) - halfSize;
 
             float d;
             float2 n2d;
-            if (q.x > 0.0 && q.y > 0.0) {
-                float l = length(q);
-                d = l - rx;
-                n2d = s * (q / max(l, 1e-4));
-            } else if (q.x > q.y) {
-                d = q.x - rx;
+            if (uPathOutline != 0) {
+                // The host clips to the actual path and draws the highlight on its outline.
+                d = -max(uSize.x, uSize.y);
+                n2d = float2(0.0, 0.0);
+            } else if (q.x > 0.0 && q.y > 0.0 && radius.x > 0.0 && radius.y > 0.0) {
+                if (radius.x == radius.y) {
+                    float l = length(q);
+                    d = l - radius.x;
+                    n2d = s * (q / max(l, 1e-4));
+                } else {
+                    float2 unit = q / radius;
+                    float2 gradient = unit / radius;
+                    float lengthUnit = length(unit);
+                    float lengthGradient = max(length(gradient), 1e-4);
+                    d = lengthUnit * (lengthUnit - 1.0) / lengthGradient;
+                    n2d = s * gradient / lengthGradient;
+                }
+            } else if (outside.x > 0.0 && outside.y > 0.0) {
+                d = length(outside);
+                n2d = s * outside / max(d, 1e-4);
+            } else if (outside.x > outside.y) {
+                d = outside.x;
                 n2d = float2(s.x, 0.0);
             } else {
-                d = q.y - rx;
+                d = outside.y;
                 n2d = float2(0.0, s.y);
             }
 
@@ -156,6 +178,24 @@ internal object NiPEKGlassShaderEngine {
                 half(0.0),
                 alpha
             );
+            if (uContrastLimit >= 0.0) {
+                // RenderEffect produces premultiplied pixels. If the backdrop is incomplete,
+                // only an opaque result can guarantee contrast against the host window.
+                half3 linear = toLinearSrgb(finalRgb / max(alpha, half(0.0001)));
+                float luma = dot(float3(linear), float3(0.2126, 0.7152, 0.0722));
+                bool brighten = uContrastLimit >= 1.0;
+                float limit = brighten ? uContrastLimit - 1.0 : uContrastLimit;
+                bool adjust = brighten ? luma < limit : luma > limit;
+                if (adjust || alpha < half(1.0)) {
+                    if (brighten && adjust) {
+                        linear = mix(linear, half3(1.0), half((limit - luma) / max(1.0 - luma, 0.0001)));
+                    } else if (adjust) {
+                        linear *= half(limit / max(luma, 0.0001));
+                    }
+                    finalRgb = clamp(fromLinearSrgb(linear), half(0.0), half(1.0));
+                    alpha = half(1.0);
+                }
+            }
             return half4(finalRgb * aa, alpha * aa);
         }
     """
@@ -169,7 +209,7 @@ internal object NiPEKGlassShaderEngine {
     fun computePaddingPx(spec: NiPEKGlassSpec, density: Float): Int {
         val blurPx = frostToBlurRadiusPx(spec.frost, density)
         val depthScale = (spec.depth.coerceAtLeast(0f) / 20f).coerceAtMost(3f)
-        val refractPx = (spec.refraction.coerceAtLeast(0f) / 100f) *
+        val refractPx = (spec.refraction.coerceIn(0f, 400f) / 100f) *
             (0.45f + 0.55f * depthScale) * 18f * density
         val splayPx = spec.splay.coerceAtLeast(0f) * 0.5f * density
         val effectiveBlurMargin = blurPx.coerceAtMost(64f * density)
@@ -219,6 +259,13 @@ internal object NiPEKGlassShaderEngine {
         }
     }
 
+    /** Allow custom tint and legacy material choices to retain their original optical behavior. */
+    @Suppress("DEPRECATION")
+    fun allowsAutomaticContrast(spec: NiPEKGlassSpec): Boolean =
+        spec.baseColor == NiPEKGlassBaseColor.System ||
+            (spec.baseColor == null && spec.tint == Color.Unspecified &&
+                spec.tintAlpha.isNaN() && spec.contrastMode == NiPEKGlassContrast.Auto)
+
     fun buildRenderEffect(
         shader: RuntimeShader,
         spec: NiPEKGlassSpec,
@@ -231,7 +278,8 @@ internal object NiPEKGlassShaderEngine {
         cornerRadii: NiPEKCornerRadiiPx,
         density: Float,
         isSystemDark: Boolean,
-        cachedBlurEffect: RenderEffect? = null
+        cachedBlurEffect: RenderEffect? = null,
+        automaticForeground: Color = Color.Unspecified
     ): RenderEffect {
         val rad = (spec.lightAngle % 360f) * (PI.toFloat() / 180f)
         val lightDirX = sin(rad)
@@ -239,24 +287,24 @@ internal object NiPEKGlassShaderEngine {
 
         val minDim = minOf(widthPx, heightPx).coerceAtLeast(1f)
         val splayExtra = spec.splay.coerceAtLeast(0f) * 0.45f * density
-        val rawBevel = maxOf(4f, spec.depth * 1.15f * (0.65f + 0.35f * spec.weight)) * density + splayExtra
+        val rawBevel = maxOf(4f, spec.depth * 1.15f * (0.65f + 0.35f * spec.weight.coerceIn(0f, 8f))) * density + splayExtra
         val maxBezelWidth = minDim * 0.48f
         val bezelWidth = rawBevel.coerceIn(minOf(3f, maxBezelWidth), maxBezelWidth)
 
         val depthScale = (spec.depth / 20f).coerceIn(0f, 3f)
-        val refractNorm = spec.refraction.coerceAtLeast(0f) / 100f
+        val refractNorm = spec.refraction.coerceIn(0f, 400f) / 100f
         val refractStrength = refractNorm * (0.45f + 0.55f * depthScale)
         val refractScale = 14f * refractStrength * density
         val domeScale = 0.042f * refractStrength
 
-        val weightScale = 0.7f + 0.3f * spec.weight
-        val dispScale = (spec.dispersion.coerceAtLeast(0f) / 100f) * weightScale
+        val weightScale = 0.7f + 0.3f * spec.weight.coerceIn(0f, 8f)
+        val dispScale = (spec.dispersion.coerceIn(0f, 400f) / 100f) * weightScale
         val intensity = (spec.lightIntensity / 100f).coerceIn(0f, 2f)
 
         val borderWidthPx = if (spec.specularBorderWidth != Dp.Unspecified) {
-            (spec.specularBorderWidth.value * density).coerceAtLeast(0.5f)
+            (spec.specularBorderWidth.value * density).coerceIn(0.5f, maxOf(widthPx, heightPx))
         } else {
-            (1.1f * (0.65f + 0.35f * spec.weight) * (0.75f + 0.25f * depthScale.coerceIn(0.2f, 2.5f))) * density
+            (1.1f * (0.65f + 0.35f * spec.weight.coerceIn(0f, 8f)) * (0.75f + 0.25f * depthScale.coerceIn(0.2f, 2.5f))) * density
         }
         val rimWidth = maxOf(1f, borderWidthPx) * 1.45f
         val edgeDarkenScale = 0.06f * intensity * depthScale.coerceIn(0.2f, 1.5f)
@@ -280,6 +328,14 @@ internal object NiPEKGlassShaderEngine {
             cornerRadii.topLeft,
             cornerRadii.bottomLeft
         )
+        shader.setFloatUniform(
+            "uCornerRadiiY",
+            cornerRadii.topRightY,
+            cornerRadii.bottomRightY,
+            cornerRadii.topLeftY,
+            cornerRadii.bottomLeftY
+        )
+        shader.setIntUniform("uPathOutline", if (cornerRadii.usesPath) 1 else 0)
         shader.setFloatUniform("uLightDir", lightDirX, lightDirY)
         shader.setFloatUniform("uOpticsA", bezelWidth, refractScale, dispScale, intensity)
         shader.setFloatUniform("uOpticsB", rimWidth, weightScale, edgeDarkenScale, domeScale)
@@ -291,6 +347,7 @@ internal object NiPEKGlassShaderEngine {
             )
         )
         shader.setIntUniform("uAdaptiveBase", if (adaptBase) 1 else 0)
+        shader.setFloatUniform("uContrastLimit", contrastLuminanceLimit(automaticForeground))
         if (adaptBase) {
             shader.setFloatUniform(
                 "uLumaProbe",
@@ -337,6 +394,8 @@ internal class NiPEKGlassRenderCache {
     private var lastRadii: NiPEKCornerRadiiPx? = null
     private var lastDensity: Float = Float.NaN
     private var lastIsDark: Boolean = false
+    private var lastForeground = Color.Unspecified
+    private var hasResult = false
     private var cachedEffect: RenderEffect? = null
     private var cachedComposeEffect: androidx.compose.ui.graphics.RenderEffect? = null
 
@@ -350,10 +409,10 @@ internal class NiPEKGlassRenderCache {
         layerHeightPx: Float,
         cornerRadii: NiPEKCornerRadiiPx,
         density: Float,
-        isSystemDark: Boolean
-    ): RenderEffect {
-        val current = cachedEffect
-        if (current != null &&
+        isSystemDark: Boolean,
+        automaticForeground: Color = Color.Unspecified
+    ): RenderEffect? {
+        if (hasResult &&
             lastSpec == spec &&
             lastOriginX == originX &&
             lastOriginY == originY &&
@@ -363,11 +422,53 @@ internal class NiPEKGlassRenderCache {
             lastLayerH == layerHeightPx &&
             lastRadii == cornerRadii &&
             lastDensity == density &&
-            lastIsDark == isSystemDark
+            lastIsDark == isSystemDark && lastForeground == automaticForeground
         ) {
-            return current
+            return cachedEffect
         }
 
+        val built = try {
+            traceGlass("NiPEKGlass.buildEffect") {
+                buildEffect(
+                    spec, originX, originY, widthPx, heightPx, layerWidthPx, layerHeightPx,
+                    cornerRadii, density, isSystemDark, automaticForeground
+                )
+            }
+        } catch (_: RuntimeException) {
+            // Cache failure for this configuration. Geometry or optical changes permit recovery.
+            null
+        }
+
+        lastSpec = spec
+        lastOriginX = originX
+        lastOriginY = originY
+        lastWidthPx = widthPx
+        lastHeightPx = heightPx
+        lastLayerW = layerWidthPx
+        lastLayerH = layerHeightPx
+        lastRadii = cornerRadii
+        lastDensity = density
+        lastIsDark = isSystemDark
+        lastForeground = automaticForeground
+        hasResult = true
+        cachedEffect = built
+        cachedComposeEffect = null
+        return built
+    }
+
+    private fun buildEffect(
+        spec: NiPEKGlassSpec,
+        originX: Float,
+        originY: Float,
+        widthPx: Float,
+        heightPx: Float,
+        layerWidthPx: Float,
+        layerHeightPx: Float,
+        cornerRadii: NiPEKCornerRadiiPx,
+        density: Float,
+        isSystemDark: Boolean,
+        automaticForeground: Color
+    ): RenderEffect {
         val blurRadiusPx = NiPEKGlassShaderEngine.frostToBlurRadiusPx(spec.frost, density)
         val blur = if (blurRadiusPx >= 0.5f) {
             if (cachedBlurEffect != null && kotlin.math.abs(cachedBlurRadiusPx - blurRadiusPx) < 0.05f) {
@@ -382,7 +483,7 @@ internal class NiPEKGlassRenderCache {
             null
         }
 
-        val built = NiPEKGlassShaderEngine.buildRenderEffect(
+        return NiPEKGlassShaderEngine.buildRenderEffect(
             shader = shader,
             spec = spec,
             originX = originX,
@@ -394,22 +495,9 @@ internal class NiPEKGlassRenderCache {
             cornerRadii = cornerRadii,
             density = density,
             isSystemDark = isSystemDark,
-            cachedBlurEffect = blur
+            cachedBlurEffect = blur,
+            automaticForeground = automaticForeground
         )
-
-        lastSpec = spec
-        lastOriginX = originX
-        lastOriginY = originY
-        lastWidthPx = widthPx
-        lastHeightPx = heightPx
-        lastLayerW = layerWidthPx
-        lastLayerH = layerHeightPx
-        lastRadii = cornerRadii
-        lastDensity = density
-        lastIsDark = isSystemDark
-        cachedEffect = built
-        cachedComposeEffect = null
-        return built
     }
 
     fun getOrBuildComposeEffect(
@@ -422,8 +510,9 @@ internal class NiPEKGlassRenderCache {
         layerHeightPx: Float,
         cornerRadii: NiPEKCornerRadiiPx,
         density: Float,
-        isSystemDark: Boolean
-    ): androidx.compose.ui.graphics.RenderEffect {
+        isSystemDark: Boolean,
+        automaticForeground: Color = Color.Unspecified
+    ): androidx.compose.ui.graphics.RenderEffect? {
         val nextPlatform = getOrBuildPlatformEffect(
             spec = spec,
             originX = originX,
@@ -434,8 +523,9 @@ internal class NiPEKGlassRenderCache {
             layerHeightPx = layerHeightPx,
             cornerRadii = cornerRadii,
             density = density,
-            isSystemDark = isSystemDark
-        )
+            isSystemDark = isSystemDark,
+            automaticForeground = automaticForeground
+        ) ?: return null
         return cachedComposeEffect ?: nextPlatform.asComposeRenderEffect().also {
             cachedComposeEffect = it
         }

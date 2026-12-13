@@ -1,6 +1,7 @@
 package glass.nipek.open
 
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Matrix
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.translate
@@ -15,32 +16,45 @@ internal class NiPEKGlassLayer(
 ) {
     private val renderCache = NiPEKGlassRenderCache()
     private var recordedSource: GraphicsLayer? = null
-    private var recordedOffset = Offset.Unspecified
+    private val sourceToSurface = Matrix()
+    private val recordedTransform = Matrix()
+    private val screenToSurface = Matrix()
     private var recordedSize = IntSize.Zero
 
     fun update(
         scope: DrawScope,
         state: NiPEKGlassState,
-        sourceOffset: Offset,
+        sourceGeometry: GlassGeometry,
+        surfaceGeometry: GlassGeometry,
         spec: NiPEKGlassSpec,
         cornerRadii: NiPEKCornerRadiiPx,
-        isDark: Boolean
-    ): Int = with(scope) {
+        isDark: Boolean,
+        automaticForeground: Color = Color.Unspecified
+    ): Int? = with(scope) {
         val pad = NiPEKGlassShaderEngine.computePaddingPx(spec, density)
         val paddedSize = paddedSize(size, pad)
-        val recordOffset = Offset(pad - sourceOffset.x, pad - sourceOffset.y)
         val source = state.sourceLayer
-
-        if (recordedSource !== source || recordedOffset != recordOffset || recordedSize != paddedSize) {
-            layer.record(size = paddedSize) {
-                translate(left = recordOffset.x, top = recordOffset.y) {
-                    drawLayer(source)
-                }
+        val sourceTransform = sourceGeometry.toScreen
+        val surfaceInverse = surfaceGeometry.fromScreen
+        if (sourceTransform == null && surfaceInverse == null) {
+            sourceToSurface.reset()
+            sourceToSurface.translate(sourceGeometry.x - surfaceGeometry.x, sourceGeometry.y - surfaceGeometry.y)
+        } else {
+            if (sourceTransform != null) {
+                sourceToSurface.setFrom(sourceTransform)
+            } else {
+                sourceToSurface.reset()
+                sourceToSurface.translate(sourceGeometry.x, sourceGeometry.y)
             }
-            recordedSource = source
-            recordedOffset = recordOffset
-            recordedSize = paddedSize
+            if (surfaceInverse != null) {
+                sourceToSurface *= surfaceInverse
+            } else {
+                screenToSurface.reset()
+                screenToSurface.translate(-surfaceGeometry.x, -surfaceGeometry.y)
+                sourceToSurface *= screenToSurface
+            }
         }
+        if (!sourceToSurface.values.all(Float::isFinite)) return null
 
         val effect = renderCache.getOrBuildComposeEffect(
             spec = spec,
@@ -52,8 +66,35 @@ internal class NiPEKGlassLayer(
             layerHeightPx = paddedSize.height.toFloat(),
             cornerRadii = cornerRadii,
             density = density,
-            isSystemDark = isDark
-        )
+            isSystemDark = isDark,
+            automaticForeground = automaticForeground
+        ) ?: return null
+
+        if (recordedSource !== source || !recordedTransform.values.contentEquals(sourceToSurface.values) ||
+            recordedSize != paddedSize
+        ) {
+            val m = sourceToSurface.values
+            layer.record(size = paddedSize) {
+                if (m[0] == 1f && m[5] == 1f && m[1] == 0f && m[4] == 0f &&
+                    m[3] == 0f && m[7] == 0f && m[15] == 1f
+                ) {
+                    translate(left = pad + m[12], top = pad + m[13]) { drawLayer(source) }
+                } else {
+                    translate(left = pad.toFloat(), top = pad.toFloat()) {
+                        drawContext.canvas.save()
+                        try {
+                            drawContext.canvas.concat(sourceToSurface)
+                            drawLayer(source)
+                        } finally {
+                            drawContext.canvas.restore()
+                        }
+                    }
+                }
+            }
+            recordedSource = source
+            recordedTransform.setFrom(sourceToSurface)
+            recordedSize = paddedSize
+        }
         if (layer.renderEffect !== effect) {
             layer.renderEffect = effect
         }
@@ -70,6 +111,7 @@ internal class NiPEKGlassLayer(
         if (recordedSource != null) {
             // Drop the display-list dependency on a detached or replaced source.
             layer.record(size = IntSize(1, 1)) {}
+            layer.renderEffect = null
             recordedSource = null
         }
     }

@@ -15,6 +15,19 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class NiPEKGlassShaderInstrumentedTest {
     @Test
+    fun ellipticalCornersRetainBothAxes() {
+        val rounded = androidx.compose.ui.geometry.RoundRect(
+            rect = androidx.compose.ui.geometry.Rect(0f, 0f, 200f, 100f),
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(50f, 25f)
+        )
+        val radii = NiPEKCornerRadiiPx.fromOutline(
+            androidx.compose.ui.graphics.Outline.Rounded(rounded), Size(200f, 100f)
+        )
+        assertEquals(50f, radii.topLeft, 0f)
+        assertEquals(25f, radii.topLeftY, 0f)
+    }
+
+    @Test
     fun agslShaderCompilesAndBuildsRenderEffect() {
         val shader = NiPEKGlassShaderEngine.createShader()
         val effect = NiPEKGlassShaderEngine.buildRenderEffect(

@@ -18,15 +18,23 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.InputModeManager
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
@@ -34,9 +42,16 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.test.onNodeWithText
+import glass.nipek.compat.PublishedGlassConsumer
+import glass.nipek.compat.publishedGlassSpec
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -46,6 +61,18 @@ import kotlin.math.abs
 class NiPEKGlassComponentsTest {
     @get:Rule
     val compose = createAndroidComposeRule<NiPEKGlassTestActivity>()
+
+    @Test
+    fun appCompiledAgainstPublishedArtifactRunsWithTheCandidate() {
+        var clicks = 0
+        compose.setContent { PublishedGlassConsumer { clicks++ } }
+        compose.onNodeWithText("Published consumer").performClick()
+        compose.runOnIdle {
+            assertEquals(1, clicks)
+            assertEquals(20f, publishedGlassSpec().frost, 0f)
+            assertEquals(0.125f, publishedGlassSpec().tintAlpha, 0f)
+        }
+    }
 
     @Test
     fun buttonsExposeTheirRoleAndBlockRepeatActionsWhileLoading() {
@@ -72,7 +99,9 @@ class NiPEKGlassComponentsTest {
         compose.onNodeWithTag("reset").assert(isButton).assertIsEnabled().performClick()
         val save = compose.onNodeWithTag("save")
         save.assert(isButton).assertIsEnabled().performClick()
+        val restingBounds = save.fetchSemanticsNode().boundsInRoot
         compose.runOnIdle { loading = true }
+        assertEquals(restingBounds, save.fetchSemanticsNode().boundsInRoot)
         save.assertIsNotEnabled().assert(
             SemanticsMatcher.expectValue(
                 SemanticsProperties.StateDescription,
@@ -127,6 +156,33 @@ class NiPEKGlassComponentsTest {
         compose.mainClock.advanceTimeBy(1_000)
         assertEquals(1f, scale(), 0.02f)
         button.performTouchInput { up() }
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun navigationRemainsKeyboardOperableWithLargeLabelsInANarrowContainer() {
+        var selected by mutableIntStateOf(0)
+        lateinit var inputMode: InputModeManager
+        compose.setContent {
+            inputMode = LocalInputModeManager.current
+            val largeText = Density(LocalDensity.current.density, fontScale = 2f)
+            CompositionLocalProvider(LocalDensity provides largeText) {
+                NiPEKGlassNavigationBar(
+                    items = listOf("Home", "Saved", "Search", "Settings", "About").map { label ->
+                        NiPEKGlassNavItem(label) {}
+                    },
+                    selectedIndex = selected,
+                    onSelect = { selected = it },
+                    modifier = Modifier.width(260.dp),
+                    style = NiPEKGlassNavigationBarStyle(showLabels = true, reduceMotion = true)
+                )
+            }
+        }
+        compose.runOnIdle { inputMode.requestInputMode(InputMode.Keyboard) }
+        val saved = compose.onNodeWithContentDescription("Saved")
+        saved.performSemanticsAction(SemanticsActions.RequestFocus)
+        saved.assertIsFocused().performKeyInput { pressKey(Key.Enter) }
+        saved.assertIsSelected()
     }
 
     @Test

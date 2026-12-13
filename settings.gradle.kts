@@ -1,4 +1,5 @@
 pluginManagement {
+    plugins { id("com.android.test") version "9.0.1" }
     repositories {
         google {
             content {
@@ -25,3 +26,7 @@ dependencyResolutionManagement {
 rootProject.name = "NiPEK Glass Open"
 include(":app")
 include(":nipekglassopen")
+
+include(":compatibility-fixture")
+
+if (providers.gradleProperty("glassBenchmarks").isPresent) include(":benchmark")

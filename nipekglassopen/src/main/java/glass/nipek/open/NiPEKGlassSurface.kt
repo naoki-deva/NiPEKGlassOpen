@@ -99,7 +99,9 @@ fun NiPEKGlassSurface(
                     shape = shape,
                     height = height,
                     width = width,
-                    contentColor = contentColor
+                    contentColor = contentColor,
+                    automaticForeground = resolvedContentColor.takeIf { contentColor == Color.Unspecified }
+                        ?: Color.Unspecified
                 )
                 .padding(contentPadding),
             contentAlignment = contentAlignment,

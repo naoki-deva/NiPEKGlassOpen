@@ -17,4 +17,8 @@
         <!-- Deprecated. Use nipekBaseColor instead. -->
         <attr name="nipekTintColor" format="color" />
     </declare-styleable>
+    <declare-styleable name="NiPEKGlassButtonView">
+        <attr name="nipekPressedScale" format="float" />
+        <attr name="nipekReduceMotion" format="boolean" />
+    </declare-styleable>
 </resources>

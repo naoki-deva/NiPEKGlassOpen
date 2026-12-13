@@ -17,13 +17,17 @@ dependencyResolutionManagement {
 }
 ```
 
-After version `1.0.0` is published, add this to your module's `build.gradle.kts`.
+Maven Central currently serves **1.0.0**. Add it to your module's `build.gradle.kts`.
 
 ```kotlin
 dependencies {
     implementation("io.github.naoki-deva:nipek-glass-open:1.0.0")
 }
 ```
+
+The examples below target the **1.1.0-SNAPSHOT** checkout. The first Compose example also works with
+1.0.0. The 1.0.0 artifact has neither `NiPEKGlassBaseColor` nor the new View/XML options. See the
+[1.1.0 migration notes](CHANGELOG.md) before updating a consumer app.
 
 ## Features & NiPEK Guidelines Compliance
 - **Hardware-accelerated Optical Physics (AGSL + RenderEffect)**:
@@ -141,6 +145,35 @@ Pass the same `spec` to surfaces, buttons, and their variants. For the navigatio
 
 The old `tint`, `tintAlpha`, and material `contrastMode` settings are deprecated. Existing values are honored when `baseColor` is omitted. An explicit `baseColor` takes precedence over legacy material settings.
 
+### Readability on dynamic backgrounds
+
+With the adaptive base and no explicit foreground color, built-in Compose surfaces and controls
+adjust the glass beneath their standard text and icons when the backdrop gives low contrast.
+The GPU corrects the rendered glass continuously as the background moves. The effect uses an opaque
+pixel when the captured backdrop is incomplete. Compose content slots inherit the component color
+through `LocalContentColor`. Custom foreground colors, translucent labels, custom brushes and fixed
+material tints need their own contrast check. In a View button, the material accounts for its first
+visible, non-empty, opaque `TextView` label. Supply your own foreground treatment when combining
+several colors on one surface.
+
+### Background sources and fallback
+
+Use one source for each `NiPEKGlassState` and keep both source and surfaces in the same window.
+Place the source before its consumers in drawing order. `NiPEKGlassBackdrop` does this for you.
+Apply source paint inside the capture modifier, for example
+`Modifier.nipekGlassSource(state).background(color)`. A standalone surface or software canvas uses
+a simple fill and rim. Glass typography uses regular text when no source can be drawn.
+
+For Android Views, give `setBackdropView()` a View in the same window for the most predictable
+result. Automatic capture uses the parent background and preceding siblings. Content rendered in
+another window or a separate surface, such as a `SurfaceView`, is outside the capture. Use a decor
+surface or an app-supplied fallback there. Compose custom paths use the path for clipping and
+highlighting, with background diffusion and refraction across the face.
+
+Use `Modifier.nipekGlassFromProvider { flost = 18f }` to inherit a provider's full spec and
+override individual parameters. `NiPEKGlassText` and `NiPEKGlassTextBadge` also accept a
+`NiPEKGlassSpec` directly.
+
 ### System accessibility
 
 NiPEK Glass follows Android accessibility settings automatically. The library listens for changes while components are in use.
@@ -171,6 +204,39 @@ NiPEK Glass follows Android accessibility settings automatically. The library li
 
 Omit `app:nipekBaseColor` for the default adaptive mode, or supply a color value or resource such as `app:nipekBaseColor="#B370A4FF"` for a fixed tint. This attribute replaces `app:nipekTintColor`. In Kotlin, set `spec` or use `view.updateSpec { baseColor = NiPEKGlassBaseColor.System }`.
 
+`NiPEKGlassButtonView` now expands to 1.2 times its resting scale on press. Set
+`app:nipekPressedScale="0.965"` to reproduce the 1.0.0 scale or `app:nipekReduceMotion="true"`
+to keep the resting scale while giving optical press feedback. The corresponding Kotlin properties
+are `pressedScale` and `reduceMotion`.
+
+## Verification
+
+See the [1.1.0 verification results](docs/verification.md) for the emulator matrix.
+
+```sh
+./gradlew :nipekglassopen:testDebugUnitTest :nipekglassopen:lintRelease :app:lintDebug
+./gradlew :nipekglassopen:connectedDebugAndroidTest
+./gradlew :app:assembleRelease
+python3 tools/check-release-app.py app/build/outputs/apk/release/app-release.apk
+```
+
+The Android tests include a consumer compiled against the public 1.0.0 artifact. The CI workflow
+compares the release AAR's JVM declarations and resources against that same artifact and runs Android
+tests on API 34, 35 and 36. The sample app's **Diagnostics** tab exposes 1, 5 and 20 surfaces, a
+background swap, a Flost slider, and loading feedback.
+
+To collect equivalent Macrobenchmark results before and after a change, use the same emulator
+image, resolution and renderer, and let it finish booting before taking either measurement.
+
+```sh
+./gradlew -PglassBenchmarks :benchmark:connectedBenchmarkAndroidTest \
+  -Pandroid.testInstrumentationRunnerArguments.androidx.benchmark.suppressErrors=EMULATOR
+```
+
+Keep the benchmark JSON and Perfetto traces together with the commit and emulator configuration.
+Compare frame time percentiles on that same setup. Emulator timings describe regression behavior
+on the test environment. GPU power and physical-device frame timing require device measurements.
+
 ## Releasing
 
 Use JDK 21, Android SDK Platform 36.1, and Android SDK Build-Tools 36.0.0 to build the library. Before the first release, verify ownership of `io.github.naoki-deva` in the [Central Portal](https://central.sonatype.com/), generate a Portal user token, and distribute the public part of your OpenPGP signing key to a [keyserver supported by Maven Central](https://central.sonatype.org/publish/requirements/gpg/#distributing-your-public-key).
@@ -185,11 +251,13 @@ Provide the following environment variables from your local secret store or CI s
 | `ORG_GRADLE_PROJECT_signingInMemoryKeyPassword` | Private key passphrase, if the key is protected |
 | `ORG_GRADLE_PROJECT_signingInMemoryKeyId` | Signing key ID, when needed to select a signing subkey |
 
-Set the release version in `nipekglassopen/build.gradle.kts` and update the dependency example above. Run the verification and local publication tasks before uploading.
+The checkout uses `1.1.0-SNAPSHOT`. For a release candidate, set `-PnipekGlassVersion=1.1.0`
+and validate the generated AAR, POM, sources and Dokka archive. Update the installation example
+when the version is available in Maven Central.
 
 ```sh
-./gradlew :nipekglassopen:testDebugUnitTest :nipekglassopen:lintRelease \
-  :nipekglassopen:publishToMavenLocal
+./gradlew -PnipekGlassVersion=1.1.0 :nipekglassopen:testDebugUnitTest \
+  :nipekglassopen:lintRelease :nipekglassopen:publishToMavenLocal
 ```
 
 ## License

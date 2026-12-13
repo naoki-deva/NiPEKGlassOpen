@@ -61,6 +61,17 @@ class NiPEKGlassSpecTest {
     }
 
     @Test
+    fun automaticContrastPreservesLegacyAndExplicitMaterialChoices() {
+        assertTrue(NiPEKGlassShaderEngine.allowsAutomaticContrast(NiPEKGlassSpec.Default))
+        assertTrue(!NiPEKGlassShaderEngine.allowsAutomaticContrast(NiPEKGlassSpec(tintAlpha = 0f)))
+        assertTrue(!NiPEKGlassShaderEngine.allowsAutomaticContrast(
+            NiPEKGlassSpec(baseColor = NiPEKGlassBaseColor.Tinted(Color.Red))
+        ))
+        assertTrue(contrastLuminanceLimit(Color.Black) > 1f)
+        assertTrue(contrastLuminanceLimit(Color.White) in 0f..1f)
+    }
+
+    @Test
     fun invalidNumbersUseDefaultsWithoutChangingOtherOptics() {
         val expected = NiPEKGlassSpec(weight = NiPEKGlassWeight.Heavy, tint = Color.Cyan)
         val spec = expected.copy(

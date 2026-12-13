@@ -3,13 +3,13 @@ package glass.nipek.open
 import android.content.res.Configuration
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
@@ -117,6 +117,19 @@ fun Modifier.nipekGlass(
     )
 }
 
+/**
+ * Applies the current [LocalNiPEKGlassSpec], with optional local overrides.
+ * A source is inherited from the nearest provider when [state] is omitted.
+ */
+@Composable
+fun Modifier.nipekGlassFromProvider(
+    state: NiPEKGlassState? = null,
+    block: NiPEKGlassScope.() -> Unit = {}
+): Modifier {
+    val scope = NiPEKGlassScope(initialSpec = LocalNiPEKGlassSpec.current).apply(block)
+    return nipekGlass(scope.toSpec(), state, scope.shape, scope.height, scope.width)
+}
+
 internal fun Modifier.nipekGlassMaterial(
     explicitState: NiPEKGlassState?,
     explicitSpec: NiPEKGlassSpec,
@@ -124,14 +137,15 @@ internal fun Modifier.nipekGlassMaterial(
     height: Dp,
     width: Dp,
     animatedSpec: State<NiPEKGlassSpec>? = null,
-    contentColor: Color = Color.Unspecified
+    contentColor: Color = Color.Unspecified,
+    automaticForeground: Color = Color.Unspecified
 ): Modifier {
     var sized: Modifier = this
     if (width != Dp.Unspecified) sized = sized.width(width)
     if (height != Dp.Unspecified) sized = sized.height(height)
     return sized
         .clip(shape)
-        .then(NiPEKGlassElement(explicitState, explicitSpec, shape, animatedSpec, contentColor))
+        .then(NiPEKGlassElement(explicitState, explicitSpec, shape, animatedSpec, contentColor, automaticForeground))
 }
 
 private data class NiPEKGlassElement(
@@ -139,12 +153,13 @@ private data class NiPEKGlassElement(
     val spec: NiPEKGlassSpec,
     val shape: Shape,
     val animatedSpec: State<NiPEKGlassSpec>?,
-    val contentColor: Color
+    val contentColor: Color,
+    val automaticForeground: Color
 ) : ModifierNodeElement<NiPEKGlassNode>() {
-    override fun create(): NiPEKGlassNode = NiPEKGlassNode(explicitState, spec, shape, animatedSpec, contentColor)
+    override fun create(): NiPEKGlassNode = NiPEKGlassNode(explicitState, spec, shape, animatedSpec, contentColor, automaticForeground)
 
     override fun update(node: NiPEKGlassNode) {
-        node.updateParams(explicitState, spec, shape, animatedSpec, contentColor)
+        node.updateParams(explicitState, spec, shape, animatedSpec, contentColor, automaticForeground)
     }
 
     override fun InspectorInfo.inspectableProperties() {
@@ -159,7 +174,8 @@ private class NiPEKGlassNode(
     spec: NiPEKGlassSpec,
     private var shape: Shape,
     private var animatedSpec: State<NiPEKGlassSpec>?,
-    private var contentColor: Color
+    private var contentColor: Color,
+    private var automaticForeground: Color
 ) : Modifier.Node(),
     DrawModifierNode,
     GlobalPositionAwareModifierNode,
@@ -169,7 +185,8 @@ private class NiPEKGlassNode(
     private var spec = spec.forRendering()
     private var elementLayer: GraphicsLayer? = null
     private var glassLayer: NiPEKGlassLayer? = null
-    private var elementPosInWindow = Offset.Unspecified
+    private val geometryReader = GlassGeometryReader()
+    private var geometry: GlassGeometry? = null
     private var highContrast = false
     private var stopObservingAccessibility: (() -> Unit)? = null
 
@@ -188,7 +205,8 @@ private class NiPEKGlassNode(
         newSpec: NiPEKGlassSpec,
         newShape: Shape,
         newAnimatedSpec: State<NiPEKGlassSpec>?,
-        newContentColor: Color
+        newContentColor: Color,
+        newAutomaticForeground: Color
     ) {
         if (shape != newShape) {
             cachedShapeSize = Size.Unspecified
@@ -198,6 +216,7 @@ private class NiPEKGlassNode(
         animatedSpec = newAnimatedSpec
         shape = newShape
         contentColor = newContentColor
+        automaticForeground = newAutomaticForeground
     }
 
     override fun onAttach() {
@@ -215,7 +234,7 @@ private class NiPEKGlassNode(
         elementLayer?.let { requireGraphicsContext().releaseGraphicsLayer(it) }
         elementLayer = null
         glassLayer = null
-        elementPosInWindow = Offset.Unspecified
+        geometry = null
         cachedShapeSize = Size.Unspecified
         cachedOutline = null
         fallbackPath = null
@@ -223,11 +242,9 @@ private class NiPEKGlassNode(
     }
 
     override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
-        val pos = coordinates.localToWindow(Offset.Zero).let {
-            if (it.x.isFinite() && it.y.isFinite()) it else Offset.Unspecified
-        }
-        if (pos != elementPosInWindow) {
-            elementPosInWindow = pos
+        val next = geometryReader.read(coordinates, requireView().windowToken, geometry)
+        if (next !== geometry) {
+            geometry = next
             invalidateDraw()
         }
     }
@@ -271,34 +288,54 @@ private class NiPEKGlassNode(
         }
 
         val drawSpec = animatedSpec?.value ?: spec
-        val sourcePosition = glassState?.sourcePositionInWindow
-        if (glassState != null && sourcePosition != null &&
-            !glassState.isRecordingSource && elementPosInWindow.isSpecified &&
+        val source = glassState?.sourceGeometry
+        val surface = geometry
+        val contrastForeground = automaticForeground.takeIf {
+            NiPEKGlassShaderEngine.allowsAutomaticContrast(drawSpec)
+        } ?: Color.Unspecified
+        val drawn = if (glassState != null && source != null && surface != null &&
+            !glassState.isRecordingSource && source.window == surface.window &&
             drawContext.canvas.nativeCanvas.isHardwareAccelerated
         ) {
             val layer = glassLayer ?: NiPEKGlassLayer(requireGraphicsContext().createGraphicsLayer().also {
                 elementLayer = it
             }).also { glassLayer = it }
-            val pad = layer.update(this, glassState, elementPosInWindow - sourcePosition, drawSpec, cachedRadii, isDark)
-            layer.draw(this, pad)
-        } else {
-            if (sourcePosition == null) glassLayer?.clearSource(this)
-            drawStandaloneGlassFallback(drawSpec, isDark)
+            val pad = layer.update(this, glassState, source, surface, drawSpec, cachedRadii, isDark, contrastForeground)
+            if (pad != null) layer.draw(this, pad)
+            pad != null
+        } else false
+
+        if (!drawn) {
+            glassLayer?.clearSource(this)
+            if (contrastForeground == Color.Unspecified) drawStandaloneGlassFallback(drawSpec, isDark)
+            else {
+                drawRect(contrastSurfaceColor(contrastForeground))
+                drawOutlineRim(drawSpec, isDark)
+            }
+        } else if (cachedRadii.usesPath) {
+            drawOutlineRim(drawSpec, isDark)
         }
 
         // Foreground content is always drawn unblurred and crisp above the optical glass surface.
         drawContent()
     }
 
+    private fun ContentDrawScope.fallbackStyle(spec: NiPEKGlassSpec, isDark: Boolean): FallbackStyle =
+        fallbackStyle?.takeIf { it.isDark == isDark && it.spec == spec }
+            ?: createFallbackStyle(spec, isDark).also { fallbackStyle = it }
+
     private fun ContentDrawScope.drawStandaloneGlassFallback(spec: NiPEKGlassSpec, isDark: Boolean) {
+        drawRect(brush = fallbackStyle(spec, isDark).fill)
+        drawOutlineRim(spec, isDark)
+    }
+
+    private fun ContentDrawScope.drawOutlineRim(spec: NiPEKGlassSpec, isDark: Boolean) {
         val path = fallbackPath ?: when (val outline = checkNotNull(cachedOutline)) {
             is Outline.Rectangle -> Path().apply { addRect(outline.rect) }
             is Outline.Rounded -> Path().apply { addRoundRect(outline.roundRect) }
             is Outline.Generic -> outline.path
         }.also { fallbackPath = it }
-        val style = fallbackStyle?.takeIf { it.isDark == isDark && it.spec == spec }
-            ?: createFallbackStyle(spec, isDark).also { fallbackStyle = it }
-        drawRect(brush = style.fill)
+        val style = fallbackStyle(spec, isDark)
         drawPath(path = path, brush = style.border, style = style.stroke)
     }
 

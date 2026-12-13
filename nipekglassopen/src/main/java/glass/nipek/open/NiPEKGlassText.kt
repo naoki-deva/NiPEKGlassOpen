@@ -12,13 +12,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shape
@@ -39,9 +37,6 @@ import kotlin.math.ceil
 
 private val DefaultBadgeShape = RoundedCornerShape(10.dp)
 private val DefaultBadgePadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-private val StandaloneGlassTextBrush = Brush.verticalGradient(
-    colors = listOf(Color(0xF5FFFFFF), Color(0x99E8EEF5))
-)
 
 /**
  * Glass-backed text badge / label / chip that renders crisp, unblurred typography on top of a
@@ -67,7 +62,38 @@ fun NiPEKGlassTextBadge(
     maxLines: Int = Int.MAX_VALUE,
     overflow: TextOverflow = TextOverflow.Clip
 ) {
-    val resolvedColor = resolveNiPEKContentColor(color, contrastMode)
+    val inheritedSpec = LocalNiPEKGlassSpec.current
+    NiPEKGlassTextBadge(
+        text = text,
+        spec = NiPEKGlassSpec(
+            lightAngle = inheritedSpec.lightAngle, weight = weight, frost = frost,
+            contrastMode = contrastMode, baseColor = inheritedBaseColor(Color.Unspecified, contrastMode)
+        ),
+        modifier = modifier, state = state, height = height, width = width, shape = shape,
+        color = color, fontSize = fontSize, fontWeight = fontWeight, style = style,
+        contentPadding = contentPadding, maxLines = maxLines, overflow = overflow
+    )
+}
+
+/** Displays unblurred text over a glass surface configured with [spec]. */
+@Composable
+fun NiPEKGlassTextBadge(
+    text: String,
+    spec: NiPEKGlassSpec,
+    modifier: Modifier = Modifier,
+    state: NiPEKGlassState? = null,
+    height: Dp = Dp.Unspecified,
+    width: Dp = Dp.Unspecified,
+    shape: Shape = DefaultBadgeShape,
+    color: Color = Color.Unspecified,
+    fontSize: TextUnit = TextUnit.Unspecified,
+    fontWeight: FontWeight? = FontWeight.Medium,
+    style: TextStyle = LocalTextStyle.current,
+    contentPadding: PaddingValues = DefaultBadgePadding,
+    maxLines: Int = Int.MAX_VALUE,
+    overflow: TextOverflow = TextOverflow.Clip
+) {
+    val resolvedColor = resolveNiPEKContentColor(color, spec, rememberGlassAccessibility().highContrast)
     val mergedStyle = style.merge(
         TextStyle(
             color = resolvedColor,
@@ -81,11 +107,9 @@ fun NiPEKGlassTextBadge(
         state = state,
         height = height,
         width = width,
-        weight = weight,
-        frost = frost,
+        spec = spec,
         shape = shape,
-        contrastMode = contrastMode,
-        contentColor = resolvedColor,
+        contentColor = color,
         contentPadding = contentPadding,
         contentAlignment = Alignment.Center
     ) {
@@ -127,6 +151,39 @@ fun NiPEKGlassText(
     overflow: TextOverflow = TextOverflow.Clip,
     onTextLayout: (TextLayoutResult) -> Unit = {}
 ) {
+    val baseSpec = LocalNiPEKGlassSpec.current
+    val spec = remember(baseSpec, lightAngle, lightIntensity, refraction, depth, dispersion, frost, splay, weight, tint) {
+        baseSpec.copy(
+            lightAngle = lightAngle,
+            lightIntensity = lightIntensity,
+            refraction = refraction,
+            depth = depth,
+            dispersion = dispersion,
+            frost = frost,
+            splay = splay,
+            weight = weight,
+            tint = tint
+        )
+    }
+    NiPEKGlassText(text, spec, modifier, state, height, width, fontSize, fontWeight, style, maxLines, overflow, onTextLayout)
+}
+
+/** Uses a complete optical specification for the shape of each text glyph. */
+@Composable
+fun NiPEKGlassText(
+    text: String,
+    spec: NiPEKGlassSpec,
+    modifier: Modifier = Modifier,
+    state: NiPEKGlassState? = null,
+    height: Dp = Dp.Unspecified,
+    width: Dp = Dp.Unspecified,
+    fontSize: TextUnit = TextUnit.Unspecified,
+    fontWeight: FontWeight? = FontWeight.Bold,
+    style: TextStyle = LocalTextStyle.current,
+    maxLines: Int = Int.MAX_VALUE,
+    overflow: TextOverflow = TextOverflow.Clip,
+    onTextLayout: (TextLayoutResult) -> Unit = {}
+) {
     val glassState = state ?: LocalNiPEKGlassState.current
     val accessibility = rememberGlassAccessibility()
     val usePlainText = accessibility.highContrast || accessibility.outlineText
@@ -141,17 +198,12 @@ fun NiPEKGlassText(
                 color = color.copy(alpha = 1f),
                 background = if (accessibility.highContrast) contrastSurfaceColor(color) else Color.Unspecified
             )
-        } else if (glassState != null) {
-            TextStyle(
-                fontSize = fontSize,
-                fontWeight = fontWeight,
-                color = Color.White
-            )
         } else {
             TextStyle(
                 fontSize = fontSize,
                 fontWeight = fontWeight,
-                brush = StandaloneGlassTextBrush
+                color = style.color.takeUnless { it == Color.Unspecified }
+                    ?: if (isDark) Color.White else Color.Black
             )
         }
     )
@@ -166,24 +218,8 @@ fun NiPEKGlassText(
         maxLines = maxLines,
         overflow = overflow,
         onTextLayout = onTextLayout,
-        modifier = if (usePlainText) sizedModifier else if (glassState == null) sizedModifier.then(GlassTextOffscreen) else {
-            val baseSpec = LocalNiPEKGlassSpec.current
-            val spec = remember(
-                baseSpec, lightAngle, lightIntensity, refraction, depth, dispersion, frost, splay, weight, tint
-            ) {
-                baseSpec.copy(
-                    lightAngle = lightAngle,
-                    lightIntensity = lightIntensity,
-                    refraction = refraction,
-                    depth = depth,
-                    dispersion = dispersion,
-                    frost = frost,
-                    splay = splay,
-                    weight = weight,
-                    tint = tint
-                ).forRendering()
-            }
-            sizedModifier.glassTextMask(glassState, spec)
+        modifier = if (usePlainText) sizedModifier else if (glassState == null) sizedModifier else {
+            sizedModifier.glassTextMask(glassState, remember(spec) { spec.forRendering() })
         }
     )
 }
@@ -196,22 +232,25 @@ private fun Modifier.glassTextMask(glassState: NiPEKGlassState, spec: NiPEKGlass
     val elementLayer = rememberGraphicsLayer()
     val glassLayer = remember(elementLayer) { NiPEKGlassLayer(elementLayer) }
     val maskCompositeLayer = rememberGraphicsLayer().apply { blendMode = BlendMode.SrcIn }
-    var positionInWindow by remember { mutableStateOf(Offset.Unspecified) }
+    val view = LocalView.current
+    val geometryReader = remember { GlassGeometryReader() }
+    var geometry by remember { mutableStateOf<GlassGeometry?>(null) }
     val maskGeometry = remember(maskCompositeLayer) { TextMaskGeometry() }
 
     return this
-        .onGloballyPositioned { positionInWindow = it.localToWindow(Offset.Zero) }
+        .onGloballyPositioned { geometry = geometryReader.read(it, view.windowToken, geometry) }
         .then(GlassTextOffscreen)
         .drawWithContent {
-            val sourcePosition = glassState.sourcePositionInWindow
-            if (sourcePosition != null &&
-                !glassState.isRecordingSource && positionInWindow.isSpecified &&
-                size.width > 0f && size.height > 0f &&
+            val source = glassState.sourceGeometry
+            val surface = geometry
+            val pad = if (source != null && surface != null && source.window == surface.window &&
+                !glassState.isRecordingSource && size.width > 0f && size.height > 0f &&
                 drawContext.canvas.nativeCanvas.isHardwareAccelerated
             ) {
-                val pad = glassLayer.update(
-                    this, glassState, positionInWindow - sourcePosition, spec, NiPEKCornerRadiiPx.Zero, isDark
-                )
+                glassLayer.update(this, glassState, source, surface, spec, NiPEKCornerRadiiPx.Zero, isDark)
+            } else null
+
+            if (pad != null) {
                 val maskSize = IntSize(ceil(size.width).toInt(), ceil(size.height).toInt())
                 if (maskGeometry.size != maskSize || maskGeometry.padding != pad) {
                     maskCompositeLayer.record(size = maskSize) {
@@ -224,7 +263,7 @@ private fun Modifier.glassTextMask(glassState: NiPEKGlassState, spec: NiPEKGlass
                 drawContent()
                 drawLayer(maskCompositeLayer)
             } else {
-                if (sourcePosition == null) glassLayer.clearSource(this)
+                glassLayer.clearSource(this)
                 drawContent()
             }
         }

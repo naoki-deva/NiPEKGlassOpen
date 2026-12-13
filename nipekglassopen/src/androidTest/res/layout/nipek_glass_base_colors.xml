@@ -15,4 +15,11 @@
         android:layout_height="48dp"
         app:nipekBaseColor="#803366FF" />
 
+    <glass.nipek.open.view.NiPEKGlassButtonView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        app:nipekTintColor="#FF00FF00"
+        app:nipekPressedScale="0.965"
+        app:nipekReduceMotion="true" />
+
 </FrameLayout>
