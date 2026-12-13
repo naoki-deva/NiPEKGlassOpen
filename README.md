@@ -241,15 +241,22 @@ on the test environment. GPU power and physical-device frame timing require devi
 
 Use JDK 21, Android SDK Platform 36.1, and Android SDK Build-Tools 36.0.0 to build the library. Before the first release, verify ownership of `io.github.naoki-deva` in the [Central Portal](https://central.sonatype.com/), generate a Portal user token, and distribute the public part of your OpenPGP signing key to a [keyserver supported by Maven Central](https://central.sonatype.org/publish/requirements/gpg/#distributing-your-public-key).
 
-Provide the following environment variables from your local secret store or CI secrets.
+Publish a GitHub Release from a commit containing the [publish workflow](.github/workflows/publish.yml).
+Use an unused version tag such as `v1.1.0`, `1.1.0`, or `v1.1.0-rc.1`. GitHub Actions builds
+the tagged commit, strips the optional `v` prefix for the Maven version, and signs and publishes
+the library. The workflow waits until the deployment is `PUBLISHED` in Central Portal.
 
-| Variable | Value |
-| --- | --- |
-| `ORG_GRADLE_PROJECT_mavenCentralUsername` | Central Portal token username |
-| `ORG_GRADLE_PROJECT_mavenCentralPassword` | Central Portal token password |
-| `ORG_GRADLE_PROJECT_signingInMemoryKey` | ASCII-armored exported private key, including the armor lines |
-| `ORG_GRADLE_PROJECT_signingInMemoryKeyPassword` | Private key passphrase, if the key is protected |
-| `ORG_GRADLE_PROJECT_signingInMemoryKeyId` | Signing key ID, when needed to select a signing subkey |
+Set the following GitHub repository secrets for the workflow. For local signing and publishing,
+use the corresponding Gradle environment variables.
+
+| GitHub repository secret | Gradle environment variable | Value |
+| --- | --- | --- |
+| `ORG_GRADLE_PROJECT_MAVENCENTRALUSERNAME` | `ORG_GRADLE_PROJECT_mavenCentralUsername` | Central Portal token username |
+| `ORG_GRADLE_PROJECT_MAVENCENTRALPASSWORD` | `ORG_GRADLE_PROJECT_mavenCentralPassword` | Central Portal token password |
+| `ORG_GRADLE_PROJECT_SIGNINGINMEMORYKEY` | `ORG_GRADLE_PROJECT_signingInMemoryKey` | ASCII-armored exported private key, including the armor lines |
+| `ORG_GRADLE_PROJECT_SIGNINGINMEMORYKEYPASSWORD` | `ORG_GRADLE_PROJECT_signingInMemoryKeyPassword` | Private key passphrase, if the key is protected |
+
+For local signing, set `ORG_GRADLE_PROJECT_signingInMemoryKeyId` when you need to select a signing subkey.
 
 The checkout uses `1.1.0-SNAPSHOT`. For a release candidate, set `-PnipekGlassVersion=1.1.0`
 and validate the generated AAR, POM, sources and Dokka archive. Update the installation example
