@@ -246,6 +246,10 @@ Use an unused version tag such as `v1.1.0`, `1.1.0`, or `v1.1.0-rc.1`. GitHub Ac
 the tagged commit, strips the optional `v` prefix for the Maven version, and signs and publishes
 the library. The workflow waits until the deployment is `PUBLISHED` in Central Portal.
 
+If the workflow fails before uploading to Maven Central, open **Actions → Publish NiPEK Glass to
+Maven Central → Run workflow**, select the default branch, and enter the existing release tag in
+`tag`. This starts a new run with the current workflow and builds the original tagged commit.
+
 Set the following GitHub repository secrets for the workflow. For local signing and publishing,
 use the corresponding Gradle environment variables.
 
