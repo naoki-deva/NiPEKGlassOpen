@@ -20,14 +20,21 @@ def adb(*args):
 
 
 def find_node(attribute, value):
+    last_dump_error = None
     for _ in range(8):
-        adb("shell", "uiautomator", "dump", DUMP)
-        root = ET.fromstring(adb("shell", "cat", DUMP))
-        for node in root.iter("node"):
-            if node.get("package") == PACKAGE and node.get(attribute) == value:
-                return tuple(map(int, re.findall(r"\d+", node.attrib["bounds"])))
+        try:
+            adb("shell", "rm", "-f", DUMP)
+            adb("shell", "uiautomator", "dump", DUMP)
+            root = ET.fromstring(adb("shell", "cat", DUMP))
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ET.ParseError) as error:
+            last_dump_error = error
+        else:
+            last_dump_error = None
+            for node in root.iter("node"):
+                if node.get("package") == PACKAGE and node.get(attribute) == value:
+                    return tuple(map(int, re.findall(r"\d+", node.attrib["bounds"])))
         time.sleep(0.5)
-    raise RuntimeError(f"Could not find {attribute}={value!r} in the release sample.")
+    raise RuntimeError(f"Could not find {attribute}={value!r} in the release sample.") from last_dump_error
 
 
 def main():
@@ -37,6 +44,8 @@ def main():
         sys.exit("Select an emulator via ANDROID_SERIAL.")
     adb("install", "-r", sys.argv[1])
     adb("shell", "am", "force-stop", PACKAGE)
+    adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
+    adb("shell", "wm", "dismiss-keyguard")
     print(adb("shell", "am", "start", "-W", "-n", f"{PACKAGE}/.MainActivity").strip())
     find_node("text", "NiPEK Glass — Official Optical Spec")
     for name, content in (
