@@ -11,6 +11,10 @@
         <attr name="nipekSplay" format="float" />
         <attr name="nipekCornerRadius" format="dimension" />
         <attr name="nipekPillShape" format="boolean" />
+        <attr name="nipekBaseColor" format="color">
+            <enum name="system" value="0" />
+        </attr>
+        <!-- Deprecated. Use nipekBaseColor instead. -->
         <attr name="nipekTintColor" format="color" />
     </declare-styleable>
 </resources>

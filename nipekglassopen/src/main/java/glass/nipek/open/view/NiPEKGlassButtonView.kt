@@ -25,6 +25,18 @@ class NiPEKGlassButtonView @JvmOverloads constructor(
     private var pressTarget = 0f
     private var restingScaleX = 1f
     private var restingScaleY = 1f
+    private var motionEnabled = true
+    private val durationListener = ValueAnimator.DurationScaleChangeListener { scale ->
+        val enabled = scale > 0f
+        if (motionEnabled != enabled) {
+            motionEnabled = enabled
+            if (enabled) {
+                if (pressProgress != 0f) applyPressProgress(pressProgress)
+            } else {
+                animatePress(isEnabled && isPressed)
+            }
+        }
+    }
 
     init {
         isClickable = true
@@ -49,15 +61,29 @@ class NiPEKGlassButtonView @JvmOverloads constructor(
         }
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        ValueAnimator.registerDurationScaleChangeListener(durationListener)
+        motionEnabled = ValueAnimator.areAnimatorsEnabled()
+        animatePress(isEnabled && isPressed)
+    }
+
     private fun animatePress(pressed: Boolean) {
         val target = if (pressed) 1f else 0f
-        if (pressAnimator != null && pressTarget == target) return
+        if (motionEnabled && pressAnimator != null && pressTarget == target) return
         pressAnimator?.cancel()
-        if (pressProgress == target) return
+        if (pressProgress == target) {
+            if (!motionEnabled && target != 0f) applyPressProgress(target)
+            return
+        }
 
         if (pressProgress == 0f) {
             restingScaleX = scaleX
             restingScaleY = scaleY
+        }
+        if (!motionEnabled) {
+            applyPressProgress(target)
+            return
         }
         pressTarget = target
         pressAnimator = ValueAnimator.ofFloat(pressProgress, target).apply {
@@ -75,13 +101,14 @@ class NiPEKGlassButtonView @JvmOverloads constructor(
 
     private fun applyPressProgress(progress: Float) {
         pressProgress = progress
-        val scale = 1f - 0.035f * progress
+        val scale = if (motionEnabled) 1f - 0.035f * progress else 1f
         scaleX = restingScaleX * scale
         scaleY = restingScaleY * scale
         invalidate()
     }
 
     override fun onDetachedFromWindow() {
+        ValueAnimator.unregisterDurationScaleChangeListener(durationListener)
         pressAnimator?.cancel()
         if (pressProgress != 0f) applyPressProgress(0f)
         super.onDetachedFromWindow()

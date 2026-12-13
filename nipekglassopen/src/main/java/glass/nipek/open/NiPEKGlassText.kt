@@ -46,6 +46,7 @@ private val StandaloneGlassTextBrush = Brush.verticalGradient(
 /**
  * Glass-backed text badge / label / chip that renders crisp, unblurred typography on top of a
  * customizable NiPEK Glass surface.
+ * Set [NiPEKGlassSpec.baseColor] through [LocalNiPEKGlassSpec] to control the base color.
  */
 @Composable
 fun NiPEKGlassTextBadge(
@@ -100,6 +101,8 @@ fun NiPEKGlassTextBadge(
 /**
  * Optical NiPEK Glass typography where the **text glyphs themselves** act as refractive,
  * frosted glass over the live background, complete with directional specular edge highlights.
+ * Set [NiPEKGlassSpec.baseColor] through [LocalNiPEKGlassSpec] to control the base color.
+ * [tint] is a legacy material argument.
  */
 @Composable
 fun NiPEKGlassText(
@@ -125,8 +128,20 @@ fun NiPEKGlassText(
     onTextLayout: (TextLayoutResult) -> Unit = {}
 ) {
     val glassState = state ?: LocalNiPEKGlassState.current
+    val accessibility = rememberGlassAccessibility()
+    val usePlainText = accessibility.highContrast || accessibility.outlineText
+    val isDark = isSystemInDarkTheme()
     val mergedStyle = style.merge(
-        if (glassState != null) {
+        if (usePlainText) {
+            val color = style.color.takeUnless { it == Color.Unspecified }
+                ?: if (isDark) Color.White else Color.Black
+            TextStyle(
+                fontSize = fontSize,
+                fontWeight = fontWeight,
+                color = color.copy(alpha = 1f),
+                background = if (accessibility.highContrast) contrastSurfaceColor(color) else Color.Unspecified
+            )
+        } else if (glassState != null) {
             TextStyle(
                 fontSize = fontSize,
                 fontWeight = fontWeight,
@@ -151,7 +166,7 @@ fun NiPEKGlassText(
         maxLines = maxLines,
         overflow = overflow,
         onTextLayout = onTextLayout,
-        modifier = if (glassState == null) sizedModifier.then(GlassTextOffscreen) else {
+        modifier = if (usePlainText) sizedModifier else if (glassState == null) sizedModifier.then(GlassTextOffscreen) else {
             val baseSpec = LocalNiPEKGlassSpec.current
             val spec = remember(
                 baseSpec, lightAngle, lightIntensity, refraction, depth, dispersion, frost, splay, weight, tint

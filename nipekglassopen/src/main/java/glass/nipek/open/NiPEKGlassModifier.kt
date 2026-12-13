@@ -29,6 +29,7 @@ import androidx.compose.ui.node.observeReads
 import androidx.compose.ui.node.currentValueOf
 import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.node.requireGraphicsContext
+import androidx.compose.ui.node.requireView
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.Dp
@@ -61,6 +62,8 @@ fun Modifier.nipekGlass(
 
 /**
  * Applies NiPEK Glass with direct parameter overrides for concise, single-call customization.
+ * For base color, use [NiPEKGlassSpec.baseColor] or [NiPEKGlassScope.baseColor].
+ * [tint] and [contrastMode] are legacy material arguments.
  */
 @Stable
 fun Modifier.nipekGlass(
@@ -120,26 +123,28 @@ internal fun Modifier.nipekGlassMaterial(
     shape: Shape,
     height: Dp,
     width: Dp,
-    animatedSpec: State<NiPEKGlassSpec>? = null
+    animatedSpec: State<NiPEKGlassSpec>? = null,
+    contentColor: Color = Color.Unspecified
 ): Modifier {
     var sized: Modifier = this
     if (width != Dp.Unspecified) sized = sized.width(width)
     if (height != Dp.Unspecified) sized = sized.height(height)
     return sized
         .clip(shape)
-        .then(NiPEKGlassElement(explicitState, explicitSpec, shape, animatedSpec))
+        .then(NiPEKGlassElement(explicitState, explicitSpec, shape, animatedSpec, contentColor))
 }
 
 private data class NiPEKGlassElement(
     val explicitState: NiPEKGlassState?,
     val spec: NiPEKGlassSpec,
     val shape: Shape,
-    val animatedSpec: State<NiPEKGlassSpec>?
+    val animatedSpec: State<NiPEKGlassSpec>?,
+    val contentColor: Color
 ) : ModifierNodeElement<NiPEKGlassNode>() {
-    override fun create(): NiPEKGlassNode = NiPEKGlassNode(explicitState, spec, shape, animatedSpec)
+    override fun create(): NiPEKGlassNode = NiPEKGlassNode(explicitState, spec, shape, animatedSpec, contentColor)
 
     override fun update(node: NiPEKGlassNode) {
-        node.updateParams(explicitState, spec, shape, animatedSpec)
+        node.updateParams(explicitState, spec, shape, animatedSpec, contentColor)
     }
 
     override fun InspectorInfo.inspectableProperties() {
@@ -153,7 +158,8 @@ private class NiPEKGlassNode(
     private var explicitState: NiPEKGlassState?,
     spec: NiPEKGlassSpec,
     private var shape: Shape,
-    private var animatedSpec: State<NiPEKGlassSpec>?
+    private var animatedSpec: State<NiPEKGlassSpec>?,
+    private var contentColor: Color
 ) : Modifier.Node(),
     DrawModifierNode,
     GlobalPositionAwareModifierNode,
@@ -164,6 +170,8 @@ private class NiPEKGlassNode(
     private var elementLayer: GraphicsLayer? = null
     private var glassLayer: NiPEKGlassLayer? = null
     private var elementPosInWindow = Offset.Unspecified
+    private var highContrast = false
+    private var stopObservingAccessibility: (() -> Unit)? = null
 
     private var cachedShapeSize = Size.Unspecified
     private var cachedLayoutDir: LayoutDirection? = null
@@ -179,7 +187,8 @@ private class NiPEKGlassNode(
         newState: NiPEKGlassState?,
         newSpec: NiPEKGlassSpec,
         newShape: Shape,
-        newAnimatedSpec: State<NiPEKGlassSpec>?
+        newAnimatedSpec: State<NiPEKGlassSpec>?,
+        newContentColor: Color
     ) {
         if (shape != newShape) {
             cachedShapeSize = Size.Unspecified
@@ -188,9 +197,21 @@ private class NiPEKGlassNode(
         spec = newSpec.forRendering()
         animatedSpec = newAnimatedSpec
         shape = newShape
+        contentColor = newContentColor
+    }
+
+    override fun onAttach() {
+        stopObservingAccessibility = NiPEKGlassAccessibility.observe(requireView().context) {
+            if (highContrast != it.highContrast) {
+                highContrast = it.highContrast
+                invalidateDraw()
+            }
+        }
     }
 
     override fun onDetach() {
+        stopObservingAccessibility?.invoke()
+        stopObservingAccessibility = null
         elementLayer?.let { requireGraphicsContext().releaseGraphicsLayer(it) }
         elementLayer = null
         glassLayer = null
@@ -222,11 +243,17 @@ private class NiPEKGlassNode(
             return
         }
 
-        val glassState = explicitState ?: currentValueOf(LocalNiPEKGlassState)
+        if (highContrast) {
+            glassLayer?.clearSource(this)
+            drawRect(contrastSurfaceColor(contentColor))
+            drawContent()
+            return
+        }
+
         val config = currentValueOf(LocalConfiguration)
         val isDark = (config.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
-
+        val glassState = explicitState ?: currentValueOf(LocalNiPEKGlassState)
         if (cachedShapeSize != size || cachedLayoutDir != layoutDirection ||
             cachedDensity != density || cachedFontScale != fontScale
         ) {
@@ -278,6 +305,7 @@ private class NiPEKGlassNode(
     private fun ContentDrawScope.createFallbackStyle(spec: NiPEKGlassSpec, isDark: Boolean): FallbackStyle {
         val baseAlpha = NiPEKGlassShaderEngine.resolveTintAlpha(spec, isDark)
         val baseTint = NiPEKGlassShaderEngine.resolveBaseTintColor(spec, isDark)
+        val tintStrength = (spec.baseColor as? NiPEKGlassBaseColor.Tinted)?.color?.alpha ?: 1f
         val rad = (spec.lightAngle % 360f) * (PI.toFloat() / 180f)
         val intensity = (spec.lightIntensity / 100f).coerceIn(0f, 2f)
 
@@ -288,9 +316,9 @@ private class NiPEKGlassNode(
         val end = center - lightOffset
         val fill = Brush.linearGradient(
             colors = listOf(
-                baseTint.copy(alpha = (baseAlpha + 0.10f * intensity).coerceIn(0f, 0.7f)),
+                baseTint.copy(alpha = (baseAlpha + 0.10f * intensity * tintStrength).coerceIn(0f, 0.7f)),
                 baseTint.copy(alpha = (baseAlpha * 0.7f).coerceIn(0f, 0.55f)),
-                baseTint.copy(alpha = (baseAlpha + 0.04f * intensity).coerceIn(0f, 0.65f))
+                baseTint.copy(alpha = (baseAlpha + 0.04f * intensity * tintStrength).coerceIn(0f, 0.65f))
             ),
             start = start,
             end = end

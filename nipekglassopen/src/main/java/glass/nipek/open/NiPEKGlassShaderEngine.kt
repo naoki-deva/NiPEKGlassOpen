@@ -1,10 +1,14 @@
 package glass.nipek.open
 
+import android.graphics.Color as AndroidColor
 import android.graphics.RenderEffect
 import android.graphics.RuntimeShader
 import android.graphics.Shader
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.colorspace.ColorModel
+import androidx.compose.ui.graphics.colorspace.ColorSpaces
+import androidx.compose.ui.graphics.toAndroidColorSpace
 import androidx.compose.ui.unit.Dp
 import kotlin.math.PI
 import kotlin.math.cos
@@ -32,13 +36,33 @@ internal object NiPEKGlassShaderEngine {
         uniform float2 uLightDir;    // Normalized direction toward the light source
         uniform float4 uOpticsA;     // x=bezelWidth, y=refractScale, z=dispScale, w=intensity
         uniform float4 uOpticsB;     // x=rimWidth, y=weightScale, z=edgeDarkenScale, w=domeScale
-        uniform float4 uTintColor;   // rgb + target veil alpha in .a
+        layout(color) uniform half4 uTintColor; // rgb + target veil alpha in .a
+        uniform float4 uLumaProbe;  // x/y of the upper-left probe, x/y of the lower-right probe
+        uniform int uAdaptiveBase;
 
         half4 sampleSafe(float2 coord) {
             float2 clamped = clamp(coord, float2(0.5), uLayerSize - float2(0.5));
             half4 s = background.eval(clamped);
             half a = max(s.a, half(1e-4));
             return half4(s.rgb / a, s.a);
+        }
+
+        half3 resolveBaseColor(float2 center) {
+            if (uAdaptiveBase == 0) {
+                return uTintColor.rgb;
+            }
+            // Five fixed probes over the face, before refraction. All fragments share the same
+            // coordinates, so these reads are coherent and reuse the existing filtered input.
+            half4 samples = background.eval(center) +
+                background.eval(uLumaProbe.xy) + background.eval(uLumaProbe.zy) +
+                background.eval(uLumaProbe.xw) + background.eval(uLumaProbe.zw);
+            if (samples.a <= half(0.001)) {
+                return uTintColor.rgb;
+            }
+            // The backdrop is premultiplied. Normalize by coverage so transparent padding
+            // or content does not appear as black when estimating the brightness.
+            half luma = dot(samples.rgb, half3(0.2126, 0.7152, 0.0722)) / samples.a;
+            return half3(smoothstep(half(0.40), half(0.60), luma));
         }
 
         half4 main(float2 fragCoord) {
@@ -124,7 +148,7 @@ internal object NiPEKGlassShaderEngine {
             half tintAlpha = half(uTintColor.a);
             half backdropAlpha = centralSample.a * (half(1.0) - tintAlpha);
             half alpha = backdropAlpha + tintAlpha;
-            half3 glassBody = refracted * backdropAlpha + half3(uTintColor.rgb) * tintAlpha;
+            half3 glassBody = refracted * backdropAlpha + resolveBaseColor(center) * tintAlpha;
             glassBody += half3(half(0.045) * faceDot * half(uOpticsA.w) * backdropAlpha);
 
             half3 finalRgb = clamp(
@@ -159,27 +183,39 @@ internal object NiPEKGlassShaderEngine {
         return (frost.coerceAtLeast(0f) * 0.85f * density).coerceIn(0f, 180f)
     }
 
+    @Suppress("DEPRECATION")
     fun resolveTintAlpha(spec: NiPEKGlassSpec, isSystemDark: Boolean): Float {
-        if (!spec.tintAlpha.isNaN()) {
+        val baseColor = spec.baseColor
+        if (baseColor == null && !spec.tintAlpha.isNaN()) {
             return spec.tintAlpha.coerceIn(0f, 0.65f)
         }
-        val baseVeil = when (spec.contrastMode) {
-            NiPEKGlassContrast.Neutral -> 0.08f
-            NiPEKGlassContrast.Dark -> 0.22f
-            NiPEKGlassContrast.Light -> 0.22f
-            NiPEKGlassContrast.Auto -> if (isSystemDark) 0.16f else 0.22f
+        val baseVeil = when {
+            baseColor != null -> 0.22f
+            spec.contrastMode == NiPEKGlassContrast.Neutral -> 0.08f
+            spec.contrastMode == NiPEKGlassContrast.Auto && spec.tint != Color.Unspecified && isSystemDark -> 0.16f
+            else -> 0.22f
         }
         val frostFactor = ((spec.frost.coerceAtLeast(0f) / 40f).coerceIn(0f, 1.2f)) * 0.08f
         val weightFactor = (spec.weight.coerceIn(0.2f, 2.5f) - 1.0f) * 0.06f
-        return (baseVeil + frostFactor + weightFactor).coerceIn(0.04f, 0.55f)
+        val materialAlpha = (baseVeil + frostFactor + weightFactor).coerceIn(0.04f, 0.55f)
+        return materialAlpha * ((baseColor as? NiPEKGlassBaseColor.Tinted)?.color?.alpha ?: 1f)
     }
 
-    fun resolveBaseTintColor(spec: NiPEKGlassSpec, isSystemDark: Boolean): Color {
-        if (spec.tint != Color.Unspecified) return spec.tint
-        return when (spec.contrastMode) {
+    @Suppress("DEPRECATION")
+    fun usesAdaptiveBase(spec: NiPEKGlassSpec): Boolean = when (spec.baseColor) {
+        NiPEKGlassBaseColor.System -> true
+        is NiPEKGlassBaseColor.Tinted -> false
+        null -> spec.tint == Color.Unspecified && spec.contrastMode == NiPEKGlassContrast.Auto
+    }
+
+    @Suppress("DEPRECATION")
+    fun resolveBaseTintColor(spec: NiPEKGlassSpec, isSystemDark: Boolean): Color = when (val baseColor = spec.baseColor) {
+        is NiPEKGlassBaseColor.Tinted -> baseColor.color
+        NiPEKGlassBaseColor.System -> if (isSystemDark) Color.Black else Color.White
+        null -> if (spec.tint != Color.Unspecified) spec.tint else when (spec.contrastMode) {
             NiPEKGlassContrast.Dark -> Color(0xFF141821)
             NiPEKGlassContrast.Light, NiPEKGlassContrast.Neutral -> Color.White
-            NiPEKGlassContrast.Auto -> if (isSystemDark) Color(0xFFEAF0FA) else Color.White
+            NiPEKGlassContrast.Auto -> if (isSystemDark) Color.Black else Color.White
         }
     }
 
@@ -225,8 +261,14 @@ internal object NiPEKGlassShaderEngine {
         val rimWidth = maxOf(1f, borderWidthPx) * 1.45f
         val edgeDarkenScale = 0.06f * intensity * depthScale.coerceIn(0.2f, 1.5f)
 
-        val tintColor = resolveBaseTintColor(spec, isSystemDark)
-        val tintAlpha = resolveTintAlpha(spec, isSystemDark).coerceIn(0f, 0.65f)
+        val baseTint = resolveBaseTintColor(spec, isSystemDark)
+        val tintColor = if (baseTint.colorSpace.model == ColorModel.Rgb) {
+            baseTint
+        } else {
+            baseTint.convert(ColorSpaces.ExtendedSrgb)
+        }
+        val tintAlpha = resolveTintAlpha(spec, isSystemDark)
+        val adaptBase = tintAlpha > 0f && usesAdaptiveBase(spec)
 
         shader.setFloatUniform("uOrigin", originX, originY)
         shader.setFloatUniform("uSize", widthPx, heightPx)
@@ -241,7 +283,21 @@ internal object NiPEKGlassShaderEngine {
         shader.setFloatUniform("uLightDir", lightDirX, lightDirY)
         shader.setFloatUniform("uOpticsA", bezelWidth, refractScale, dispScale, intensity)
         shader.setFloatUniform("uOpticsB", rimWidth, weightScale, edgeDarkenScale, domeScale)
-        shader.setFloatUniform("uTintColor", tintColor.red, tintColor.green, tintColor.blue, tintAlpha)
+        shader.setColorUniform(
+            "uTintColor",
+            AndroidColor.valueOf(
+                tintColor.red, tintColor.green, tintColor.blue, tintAlpha,
+                tintColor.colorSpace.toAndroidColorSpace()
+            )
+        )
+        shader.setIntUniform("uAdaptiveBase", if (adaptBase) 1 else 0)
+        if (adaptBase) {
+            shader.setFloatUniform(
+                "uLumaProbe",
+                originX + widthPx * 0.25f, originY + heightPx * 0.25f,
+                originX + widthPx * 0.75f, originY + heightPx * 0.75f
+            )
+        }
 
         val shaderEffect = RenderEffect.createRuntimeShaderEffect(shader, "background")
         val blurRadiusPx = frostToBlurRadiusPx(spec.frost, density)

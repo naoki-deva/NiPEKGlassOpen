@@ -21,6 +21,8 @@ import androidx.compose.ui.unit.dp
  *
  * Shape, size, and layout belong to the caller; NiPEK Glass defines the optical surface material.
  * Foreground content inside [content] remains completely crisp and unblurred.
+ * For base color, use the overload accepting [NiPEKGlassSpec]. [tint] and [contrastMode] are
+ * legacy material arguments. Use [contentColor] to set the foreground color.
  */
 @Composable
 fun NiPEKGlassSurface(
@@ -44,31 +46,30 @@ fun NiPEKGlassSurface(
     contentAlignment: Alignment = Alignment.TopStart,
     content: @Composable BoxScope.() -> Unit
 ) {
-    val resolvedContentColor = resolveNiPEKContentColor(contentColor, contrastMode)
-    CompositionLocalProvider(LocalContentColor provides resolvedContentColor) {
-        Box(
-            modifier = modifier
-                .nipekGlass(
-                    height = height,
-                    width = width,
-                    weight = weight,
-                    frost = frost,
-                    shape = shape,
-                    state = state,
-                    refraction = refraction,
-                    depth = depth,
-                    dispersion = dispersion,
-                    lightAngle = lightAngle,
-                    lightIntensity = lightIntensity,
-                    splay = splay,
-                    tint = tint,
-                    contrastMode = contrastMode
-                )
-                .padding(contentPadding),
-            contentAlignment = contentAlignment,
-            content = content
-        )
-    }
+    NiPEKGlassSurface(
+        spec = NiPEKGlassSpec(
+            lightAngle = lightAngle,
+            lightIntensity = lightIntensity,
+            refraction = refraction,
+            depth = depth,
+            dispersion = dispersion,
+            frost = frost,
+            splay = splay,
+            weight = weight,
+            tint = tint,
+            contrastMode = contrastMode,
+            baseColor = inheritedBaseColor(tint, contrastMode)
+        ),
+        modifier = modifier,
+        state = state,
+        height = height,
+        width = width,
+        shape = shape,
+        contentColor = contentColor,
+        contentPadding = contentPadding,
+        contentAlignment = contentAlignment,
+        content = content
+    )
 }
 
 /**
@@ -87,16 +88,18 @@ fun NiPEKGlassSurface(
     contentAlignment: Alignment = Alignment.TopStart,
     content: @Composable BoxScope.() -> Unit
 ) {
-    val resolvedContentColor = resolveNiPEKContentColor(contentColor, spec.contrastMode)
+    val highContrast = contentColor == Color.Unspecified && rememberGlassAccessibility().highContrast
+    val resolvedContentColor = resolveNiPEKContentColor(contentColor, spec, highContrast)
     CompositionLocalProvider(LocalContentColor provides resolvedContentColor) {
         Box(
             modifier = modifier
-                .nipekGlass(
-                    spec = spec,
-                    state = state,
+                .nipekGlassMaterial(
+                    explicitSpec = spec,
+                    explicitState = state,
                     shape = shape,
                     height = height,
-                    width = width
+                    width = width,
+                    contentColor = contentColor
                 )
                 .padding(contentPadding),
             contentAlignment = contentAlignment,
@@ -136,17 +139,30 @@ fun NiPEKGlassBox(
 }
 
 @Composable
+internal fun inheritedBaseColor(tint: Color, contrastMode: NiPEKGlassContrast): NiPEKGlassBaseColor? =
+    if (tint == Color.Unspecified && contrastMode == NiPEKGlassContrast.Auto) {
+        LocalNiPEKGlassSpec.current.baseColor
+    } else {
+        null
+    }
+
+@Composable
+@Suppress("DEPRECATION")
+internal fun resolveNiPEKContentColor(explicit: Color, spec: NiPEKGlassSpec, highContrast: Boolean = false): Color =
+    resolveNiPEKContentColor(explicit, spec.contrastMode, highContrast)
+
+@Composable
 internal fun resolveNiPEKContentColor(
     explicit: Color,
-    contrastMode: NiPEKGlassContrast
+    contrastMode: NiPEKGlassContrast,
+    highContrast: Boolean = false
 ): Color {
     if (explicit != Color.Unspecified) return explicit
-    val isDark = isSystemInDarkTheme()
-    return when (contrastMode) {
-        NiPEKGlassContrast.Dark -> Color(0xFFF8FAFC)
-        NiPEKGlassContrast.Light -> Color(0xFF0F172A)
-        NiPEKGlassContrast.Auto, NiPEKGlassContrast.Neutral -> {
-            if (isDark) Color(0xFFF8FAFC) else Color(0xFF0F172A)
-        }
+    val lightForeground = when (contrastMode) {
+        NiPEKGlassContrast.Dark -> true
+        NiPEKGlassContrast.Light -> false
+        NiPEKGlassContrast.Auto, NiPEKGlassContrast.Neutral -> isSystemInDarkTheme()
     }
+    if (highContrast) return if (lightForeground) Color.White else Color.Black
+    return if (lightForeground) Color(0xFFF8FAFC) else Color(0xFF0F172A)
 }

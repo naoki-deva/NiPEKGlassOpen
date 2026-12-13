@@ -32,6 +32,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -47,14 +48,16 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import glass.nipek.open.LocalNiPEKGlassSpec
 import glass.nipek.open.NiPEKGlassBackdrop
+import glass.nipek.open.NiPEKGlassBaseColor
 import glass.nipek.open.NiPEKGlassButton
 import glass.nipek.open.NiPEKGlassButtonGradient
-import glass.nipek.open.NiPEKGlassContrast
 import glass.nipek.open.NiPEKGlassDefaults
 import glass.nipek.open.NiPEKGlassGradientButton
 import glass.nipek.open.NiPEKGlassNavItem
 import glass.nipek.open.NiPEKGlassNavigationBar
+import glass.nipek.open.NiPEKGlassNavigationBarStyle
 import glass.nipek.open.NiPEKGlassSpec
 import glass.nipek.open.NiPEKGlassSurface
 import glass.nipek.open.NiPEKGlassText
@@ -126,9 +129,7 @@ private fun NiPEKGlassShowcaseApp() {
                     items = navItems,
                     selectedIndex = selectedTab,
                     onSelect = { selectedTab = it },
-                    baseFrost = 12f,
-                    activeFrost = 26f,
-                    contrastMode = NiPEKGlassContrast.Dark
+                    style = NiPEKGlassNavigationBarStyle(contentColor = Color.White)
                 )
             }
         }
@@ -265,18 +266,19 @@ private fun FigmaSpecPlaygroundScreen() {
                         depth = depth,
                         dispersion = dispersion,
                         lightAngle = lightAngle,
-                        lightIntensity = lightIntensity,
-                        contrastMode = NiPEKGlassContrast.Light
+                        lightIntensity = lightIntensity
                     )
             )
         }
 
         NiPEKGlassSurface(
+            spec = NiPEKGlassSpec.Default.copy(
+                frost = 16f,
+                baseColor = NiPEKGlassBaseColor.Tinted(Color(0xFF141821))
+            ),
             modifier = Modifier.fillMaxWidth(),
-            frost = 16f,
-            weight = NiPEKGlassWeight.Regular,
             shape = RoundedCornerShape(20.dp),
-            contrastMode = NiPEKGlassContrast.Dark,
+            contentColor = Color.White,
             contentPadding = PaddingValues(16.dp)
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -292,6 +294,10 @@ private fun FigmaSpecPlaygroundScreen() {
                         fontSize = 15.sp
                     )
                     NiPEKGlassButton(
+                        spec = NiPEKGlassSpec.Default.copy(
+                            frost = 20f,
+                            baseColor = NiPEKGlassBaseColor.Tinted(Color(0xFF141821))
+                        ),
                         onClick = {
                             frost = NiPEKGlassDefaults.FROST
                             weight = NiPEKGlassDefaults.WEIGHT
@@ -303,9 +309,7 @@ private fun FigmaSpecPlaygroundScreen() {
                             sizeDp = 220f
                         },
                         height = 36.dp,
-                        frost = 20f,
                         shape = RoundedCornerShape(10.dp),
-                        contrastMode = NiPEKGlassContrast.Dark,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                     ) {
                         Text("Reset Spec", fontSize = 12.sp, color = Color.White)
@@ -377,13 +381,19 @@ private fun VersatileComponentsScreen() {
         )
 
         // 1. Optical glass display text
-        NiPEKGlassText(
-            text = "NiPEK GLASS",
-            fontSize = 42.sp,
-            fontWeight = FontWeight.Black,
-            frost = 6f,
-            weight = NiPEKGlassWeight.Heavy
-        )
+        CompositionLocalProvider(
+            LocalNiPEKGlassSpec provides NiPEKGlassSpec.Default.copy(
+                baseColor = NiPEKGlassBaseColor.Tinted(Color.White)
+            )
+        ) {
+            NiPEKGlassText(
+                text = "NiPEK GLASS",
+                fontSize = 42.sp,
+                fontWeight = FontWeight.Black,
+                frost = 6f,
+                weight = NiPEKGlassWeight.Heavy
+            )
+        }
 
         // 2. Concise DSL Modifier usage with height, weight, frost
         Box(
@@ -394,7 +404,7 @@ private fun VersatileComponentsScreen() {
                     weight = NiPEKGlassWeight.Regular
                     frost = 12f
                     shape = RoundedCornerShape(18.dp)
-                    contrastMode = NiPEKGlassContrast.Dark
+                    baseColor = NiPEKGlassBaseColor.System
                 }
                 .padding(16.dp),
             contentAlignment = Alignment.CenterStart
@@ -426,8 +436,7 @@ private fun VersatileComponentsScreen() {
                 height = 52.dp,
                 weight = NiPEKGlassWeight.Medium,
                 frost = 12f,
-                shape = RoundedCornerShape(14.dp),
-                contrastMode = NiPEKGlassContrast.Dark
+                shape = RoundedCornerShape(14.dp)
             ) {
                 Text("Tapped ($tapCount)", color = Color.White)
             }
@@ -435,14 +444,18 @@ private fun VersatileComponentsScreen() {
                 text = "Reset",
                 onClick = { tapCount = 0 },
                 height = 52.dp,
-                spec = NiPEKGlassSpec.Prominent.copy(frost = 24f, contrastMode = NiPEKGlassContrast.Dark)
+                spec = NiPEKGlassSpec.Prominent.copy(frost = 24f),
+                contentColor = Color.White
             )
         }
         NiPEKGlassGradientButton(
             text = "Apply ($tapCount)",
             onClick = { tapCount++ },
             modifier = Modifier.fillMaxWidth(),
-            spec = NiPEKGlassSpec.Prominent.copy(contrastMode = NiPEKGlassContrast.Dark),
+            spec = NiPEKGlassSpec.Prominent.copy(
+                baseColor = NiPEKGlassBaseColor.Tinted(Color(0xFF36266B))
+            ),
+            contentColor = Color.White,
             gradient = NiPEKGlassButtonGradient(
                 startColor = Color(0xFF70A4FF),
                 endColor = Color(0xFFB68AFF)
@@ -458,19 +471,19 @@ private fun VersatileComponentsScreen() {
                 text = "Flost 4",
                 frost = 4f,
                 weight = NiPEKGlassWeight.Light,
-                contrastMode = NiPEKGlassContrast.Dark
+                color = Color.White
             )
             NiPEKGlassTextBadge(
                 text = "Flost 12 (Spec)",
                 frost = 12f,
                 weight = NiPEKGlassWeight.Regular,
-                contrastMode = NiPEKGlassContrast.Dark
+                color = Color.White
             )
             NiPEKGlassTextBadge(
                 text = "Flost 28",
                 frost = 28f,
                 weight = NiPEKGlassWeight.Heavy,
-                contrastMode = NiPEKGlassContrast.Dark
+                color = Color.White
             )
         }
     }

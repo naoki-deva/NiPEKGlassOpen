@@ -3,26 +3,24 @@ package glass.nipek.open
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -32,26 +30,32 @@ import androidx.compose.material3.LocalTextStyle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.IntrinsicMeasurable
 import androidx.compose.ui.layout.IntrinsicMeasureScope
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.LayoutModifier
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.MeasureResult
 import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -65,7 +69,6 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -158,18 +161,23 @@ fun NiPEKGlassNavigationBar(
 ) {
     require(items.size in 1..5) { "NiPEKGlassNavigationBar supports 1 to 5 items (got ${items.size})." }
 
+    val count = items.size
     val selected = selectedIndex.coerceIn(items.indices)
     val latestOnSelect by rememberUpdatedState(onSelect)
     val direction = LocalLayoutDirection.current
     val density = LocalDensity.current
     val motion = nipekMotionEnabled(style.reduceMotion)
-    var fingerInRoot by remember { mutableFloatStateOf(Float.NaN) }
-    var rowLeftInRoot by remember { mutableFloatStateOf(0f) }
+    val highContrast = rememberGlassAccessibility().highContrast
+    var fingerInWindow by remember { mutableStateOf(Offset.Unspecified) }
+    var rowCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var dragPreview by remember { mutableIntStateOf(-1) }
+    var settleFrom by remember { mutableFloatStateOf(Float.NaN) }
+    var completedDrags by remember { mutableIntStateOf(0) }
 
-    val dragging by remember { derivedStateOf { !fingerInRoot.isNaN() } }
+    val dragging by remember { derivedStateOf { fingerInWindow.isSpecified } }
     val expanded = style.showLabels || dragging
     val tabWidth = maxOf(48.dp, if (expanded) style.expandedTabWidth else style.tabWidth)
-    val targetWidth = tabWidth * items.size +
+    val targetWidth = tabWidth * count +
         style.contentPadding.calculateLeftPadding(direction) + style.contentPadding.calculateRightPadding(direction)
     val labelStyle = LocalTextStyle.current.merge(style.labelStyle)
     val labelFontHeight = with(density) {
@@ -181,89 +189,134 @@ fun NiPEKGlassNavigationBar(
     val targetHeight = if (expanded) expandedHeight else compactHeight
     val width = animateDpAsState(targetWidth, if (motion) NavSizeSpring else snap(), label = "nipek_nav_width")
     val height = animateDpAsState(targetHeight, if (motion) NavSizeSpring else snap(), label = "nipek_nav_height")
-    val committedIndex by animateFloatAsState(
-        selected.toFloat(), if (motion) NavIndicatorSpring else snap(), label = "nipek_nav_indicator"
-    )
+    val animatedIndex = remember { Animatable(selected.toFloat()) }
+    LaunchedEffect(selected, motion, dragging, completedDrags) {
+        if (dragging) return@LaunchedEffect
+        val target = selected.toFloat()
+        if (motion) {
+            if (settleFrom.isFinite()) {
+                // Keep the last drag position visible until the spring has the same starting value.
+                animatedIndex.snapTo(settleFrom)
+                settleFrom = Float.NaN
+            }
+            if (animatedIndex.value != target) animatedIndex.animateTo(target, NavIndicatorSpring)
+        } else {
+            animatedIndex.snapTo(target)
+            settleFrom = Float.NaN
+        }
+    }
     val baseSpec = style.baseSpec ?: LocalNiPEKGlassSpec.current
     val selectedSpec = style.selectedSpec ?: baseSpec.copy(frost = 26f, weight = baseSpec.weight * 1.25f)
-    val selectedColor = resolveNiPEKContentColor(style.contentColor, baseSpec.contrastMode)
-    val unselectedColor = style.unselectedContentColor.takeUnless { it == Color.Unspecified }
-        ?: selectedColor.copy(alpha = selectedColor.alpha * 0.78f)
+    val baseColor = resolveNiPEKContentColor(style.contentColor, baseSpec, highContrast)
+    val selectedColor = if (highContrast) baseColor.copy(alpha = 1f) else baseColor
+    val unselectedColor = if (highContrast) selectedColor else {
+        style.unselectedContentColor.takeUnless { it == Color.Unspecified }
+            ?: selectedColor.copy(alpha = selectedColor.alpha * 0.78f)
+    }
+    val selectionOutline = if (highContrast) Modifier.border(2.dp, selectedColor, style.indicatorShape) else Modifier
 
     NiPEKGlassSurface(
         spec = baseSpec,
         modifier = modifier.then(remember(width, height) { NavigationBarSize(width, height) }),
         state = state,
         shape = style.shape,
+        contentColor = style.contentColor,
         contentPadding = style.contentPadding
     ) {
-        var gestures = Modifier.onGloballyPositioned { coordinates ->
-            rowLeftInRoot = coordinates.localToRoot(Offset.Zero).x
-        }
-        if (style.expandOnLongPress) {
-            gestures = gestures.pointerInput(items.size, direction) {
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    val longPress = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
-                    try {
-                        fingerInRoot = rowLeftInRoot + longPress.position.x
-                        // Intercept only after the hold, leaving short taps and keyboard/AT to selectable.
-                        while (true) {
-                            val event = awaitPointerEvent(PointerEventPass.Initial)
-                            val change = event.changes.firstOrNull { it.id == longPress.id } ?: break
-                            if (change.isConsumed) break
-                            val x = change.position.x
-                            fingerInRoot = rowLeftInRoot + x
-                            change.consume()
-                            if (!change.pressed) {
-                                val index = tabPosition(x, size.width.toFloat(), items.size, direction)
-                                    .roundToInt()
-                                latestOnSelect(index)
-                                break
-                            }
-                        }
-                    } finally {
-                        fingerInRoot = Float.NaN
+        val gestures = if (style.expandOnLongPress) {
+            Modifier
+                .onGloballyPositioned { coordinates ->
+                    rowCoordinates = coordinates
+                    val finger = fingerInWindow
+                    if (finger.isSpecified) {
+                        val localX = coordinates.windowToLocal(finger).x
+                        dragPreview = tabPosition(localX, coordinates.size.width, count, direction).roundToInt()
                     }
                 }
-            }
+                .pointerInput(count, direction) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val longPress = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
+                        val coordinates = rowCoordinates ?: return@awaitEachGesture
+                        var position = tabPosition(longPress.position.x, size.width, count, direction)
+                        try {
+                            fingerInWindow = coordinates.localToWindow(longPress.position)
+                            dragPreview = position.roundToInt()
+                            // Intercept only after the hold so selectable still handles taps.
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                val change = event.changes.firstOrNull { it.id == longPress.id } ?: break
+                                if (change.isConsumed) break
+                                fingerInWindow = coordinates.localToWindow(change.position)
+                                position = tabPosition(change.position.x, size.width, count, direction)
+                                dragPreview = position.roundToInt()
+                                change.consume()
+                                if (!change.pressed) {
+                                    latestOnSelect(dragPreview)
+                                    break
+                                }
+                            }
+                        } finally {
+                            // The bar can move or resize while the finger is stationary.
+                            if (coordinates.isAttached && fingerInWindow.isSpecified) {
+                                val localX = coordinates.windowToLocal(fingerInWindow).x
+                                position = tabPosition(localX, coordinates.size.width, count, direction)
+                            }
+                            settleFrom = position
+                            fingerInWindow = Offset.Unspecified
+                            dragPreview = -1
+                            completedDrags++
+                        }
+                    }
+                }
+        } else {
+            Modifier
         }
 
-        BoxWithConstraints(Modifier.fillMaxSize().then(gestures)) {
-            val slotWidth = maxWidth / items.size
-            val widthPx = with(density) { maxWidth.toPx() }
-            val count = items.size
-            val dragIndex by remember(widthPx, count, direction) {
-                derivedStateOf {
-                    if (fingerInRoot.isNaN()) Float.NaN
-                    else tabPosition(fingerInRoot - rowLeftInRoot, widthPx, count, direction)
-                }
-            }
-            val previewIndex by remember(selected, widthPx, count, direction) {
-                derivedStateOf { if (dragIndex.isNaN()) selected else dragIndex.roundToInt() }
-            }
-
+        Box(Modifier.fillMaxSize().then(gestures)) {
             NiPEKGlassSurface(
                 spec = selectedSpec,
-                modifier = Modifier.offset {
-                    val position = if (dragIndex.isNaN()) committedIndex else dragIndex
-                    IntOffset((position * slotWidth.toPx()).roundToInt(), 0)
-                }.width(slotWidth).fillMaxHeight(),
+                modifier = Modifier.layout { measurable, constraints ->
+                    val barWidth = constraints.maxWidth
+                    val barHeight = constraints.maxHeight
+                    val slotWidth = barWidth.toFloat() / count
+                    val pill = measurable.measure(Constraints.fixed(slotWidth.roundToInt(), barHeight))
+                    // Size in measurement and follow the pointer in placement, using this frame's geometry.
+                    layout(barWidth, barHeight) {
+                        val finger = fingerInWindow
+                        val localFinger = if (finger.isSpecified) coordinates?.windowToLocal(finger) else null
+                        val position = when {
+                            localFinger != null -> tabPosition(localFinger.x, barWidth, count, direction)
+                            !motion -> selected.toFloat()
+                            settleFrom.isFinite() -> settleFrom
+                            else -> animatedIndex.value
+                        }
+                        pill.placeRelativeWithLayer((position * slotWidth).roundToInt(), 0)
+                    }
+                }.then(selectionOutline),
                 state = state,
-                shape = style.indicatorShape
+                shape = style.indicatorShape,
+                contentColor = style.contentColor
             ) {}
 
             Row(
                 modifier = Modifier.fillMaxSize().selectableGroup(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val previewIndex = if (dragPreview >= 0) dragPreview else selected
                 items.forEachIndexed { index, item ->
                     val tabColor = if (index == previewIndex) selectedColor else unselectedColor
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .selectable(selected = index == selected, role = Role.Tab, onClick = { latestOnSelect(index) })
+                            .selectable(
+                                selected = index == selected,
+                                interactionSource = null,
+                                indication = null,
+                                role = Role.Tab,
+                                onClick = { latestOnSelect(index) }
+                            )
                             .semantics { contentDescription = item.contentDescription },
                         contentAlignment = Alignment.Center
                     ) {
@@ -281,9 +334,9 @@ fun NiPEKGlassNavigationBar(
                                 ) {
                                     BasicText(
                                         text = item.label,
-                                        style = labelStyle.copy(color = style.labelStyle.color.takeUnless {
-                                            it == Color.Unspecified
-                                        } ?: tabColor),
+                                        style = labelStyle.copy(color = if (highContrast) tabColor else {
+                                            style.labelStyle.color.takeUnless { it == Color.Unspecified } ?: tabColor
+                                        }),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -298,7 +351,7 @@ fun NiPEKGlassNavigationBar(
 }
 
 // Read the spring values during measurement. Intrinsic-size parents can query the same
-// dimensions directly without measuring the bar's subcomposed content.
+// dimensions directly without measuring the bar's contents.
 private class NavigationBarSize(
     val width: State<Dp>,
     val height: State<Dp>
@@ -323,8 +376,8 @@ private class NavigationBarSize(
         height.value.roundToPx()
 }
 
-private fun tabPosition(x: Float, width: Float, count: Int, direction: LayoutDirection): Float {
-    if (width <= 0f) return 0f
+private fun tabPosition(x: Float, width: Int, count: Int, direction: LayoutDirection): Float {
+    if (width <= 0) return 0f
     val fromStart = if (direction == LayoutDirection.Rtl) width - x else x
     return (fromStart / width * count - 0.5f).coerceIn(0f, (count - 1).toFloat())
 }

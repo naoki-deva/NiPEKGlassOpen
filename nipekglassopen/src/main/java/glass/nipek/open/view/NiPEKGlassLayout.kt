@@ -5,24 +5,31 @@ import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Outline
+import android.graphics.Paint
 import android.graphics.RenderNode
 import android.util.AttributeSet
+import android.util.TypedValue
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.ViewTreeObserver
 import android.widget.FrameLayout
+import android.widget.TextView
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.graphics.withClip
 import androidx.core.graphics.withTranslation
 import androidx.core.view.isVisible
 import glass.nipek.open.NiPEKCornerRadiiPx
+import glass.nipek.open.NiPEKGlassAccessibility
+import glass.nipek.open.NiPEKGlassBaseColor
 import glass.nipek.open.NiPEKGlassDefaults
 import glass.nipek.open.NiPEKGlassRenderCache
 import glass.nipek.open.NiPEKGlassScope
 import glass.nipek.open.NiPEKGlassShaderEngine
 import glass.nipek.open.NiPEKGlassSpec
 import glass.nipek.open.R
+import glass.nipek.open.contrastSurfaceColor
 import glass.nipek.open.forRendering
 import kotlin.math.min
 
@@ -104,9 +111,12 @@ open class NiPEKGlassLayout @JvmOverloads constructor(
     private var cornerRadii = NiPEKCornerRadiiPx.Zero
     private var backdropDirty = true
     private var lastAppliedEffect: android.graphics.RenderEffect? = null
+    private var highContrast = false
+    private var stopObservingAccessibility: (() -> Unit)? = null
+    private val contrastPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 
     private val preDrawListener = ViewTreeObserver.OnPreDrawListener {
-        if (canObserveBackdrop()) {
+        if (!highContrast && canObserveBackdrop()) {
             val targetBackdrop = resolveBackdropView()
             if (targetBackdrop != null) {
                 if (targetBackdrop.isDirty || backdropChanged(targetBackdrop) ||
@@ -124,7 +134,7 @@ open class NiPEKGlassLayout @JvmOverloads constructor(
     }
 
     private val scrollChangedListener = ViewTreeObserver.OnScrollChangedListener {
-        if (canObserveBackdrop()) invalidateGlass()
+        if (!highContrast && canObserveBackdrop()) invalidateGlass()
     }
 
     init {
@@ -152,6 +162,12 @@ open class NiPEKGlassLayout @JvmOverloads constructor(
                 } else {
                     Color.Unspecified
                 }
+                val baseColorIndex = R.styleable.NiPEKGlassLayout_nipekBaseColor
+                val baseColor = when (ta.getType(baseColorIndex)) {
+                    TypedValue.TYPE_NULL -> null
+                    TypedValue.TYPE_INT_DEC -> NiPEKGlassBaseColor.System
+                    else -> NiPEKGlassBaseColor.Tinted(Color(ta.getColor(baseColorIndex, 0)))
+                }
                 spec = NiPEKGlassSpec(
                     lightAngle = angleVal,
                     lightIntensity = intensityVal,
@@ -161,7 +177,8 @@ open class NiPEKGlassLayout @JvmOverloads constructor(
                     frost = frostVal,
                     splay = splayVal,
                     weight = weightVal,
-                    tint = tintColor
+                    tint = tintColor,
+                    baseColor = baseColor
                 )
             } finally {
                 ta.recycle()
@@ -206,12 +223,21 @@ open class NiPEKGlassLayout @JvmOverloads constructor(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        stopObservingAccessibility = NiPEKGlassAccessibility.observe(context) {
+            if (highContrast != it.highContrast) {
+                highContrast = it.highContrast
+                clearBackdrop()
+                invalidate()
+            }
+        }
         backdropDirty = true
         viewTreeObserver.addOnPreDrawListener(preDrawListener)
         viewTreeObserver.addOnScrollChangedListener(scrollChangedListener)
     }
 
     override fun onDetachedFromWindow() {
+        stopObservingAccessibility?.invoke()
+        stopObservingAccessibility = null
         viewTreeObserver.removeOnPreDrawListener(preDrawListener)
         viewTreeObserver.removeOnScrollChangedListener(scrollChangedListener)
         clearBackdrop()
@@ -226,10 +252,49 @@ open class NiPEKGlassLayout @JvmOverloads constructor(
     }
 
     override fun onDraw(canvas: Canvas) {
-        if (canvas.isHardwareAccelerated && width > 0 && height > 0 && !capturingBackdrop) {
-            resolveBackdropView()?.let { drawGlass(canvas, it) }
+        if (width > 0 && height > 0 && !capturingBackdrop) {
+            if (highContrast) drawContrastSurface(canvas)
+            else if (canvas.isHardwareAccelerated) resolveBackdropView()?.let { drawGlass(canvas, it) }
         }
         super.onDraw(canvas)
+    }
+
+    override fun drawableStateChanged() {
+        super.drawableStateChanged()
+        if (highContrast && isClickable) invalidate()
+    }
+
+    private fun drawContrastSurface(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val radius = resolvedRadiusPx(w, h)
+        val textColor = findLabelColor(this) ?: Color.Unspecified
+        val surface = contrastSurfaceColor(textColor)
+        if (isClickable && isEnabled) {
+            val rim = if (isPressed || isFocused) 3f else 1f
+            val inset = rim * resources.displayMetrics.density
+            contrastPaint.color = if (surface == Color.Black) Color.White.toArgb() else Color.Black.toArgb()
+            canvas.drawRoundRect(0f, 0f, w, h, radius, radius, contrastPaint)
+            val innerRadius = (radius - inset).coerceAtLeast(0f)
+            contrastPaint.color = surface.toArgb()
+            canvas.drawRoundRect(inset, inset, w - inset, h - inset, innerRadius, innerRadius, contrastPaint)
+        } else {
+            contrastPaint.color = surface.toArgb()
+            canvas.drawRoundRect(0f, 0f, w, h, radius, radius, contrastPaint)
+        }
+    }
+
+    private fun findLabelColor(parent: ViewGroup): Color? {
+        for (index in 0 until parent.childCount) {
+            val child = parent.getChildAt(index)
+            if (!child.isVisible) continue
+            when (child) {
+                is TextView -> if (child.text.isNotEmpty()) return Color(child.currentTextColor)
+                is NiPEKGlassLayout -> continue
+                is ViewGroup -> findLabelColor(child)?.let { return it }
+            }
+        }
+        return null
     }
 
     private fun drawGlass(canvas: Canvas, targetBackdrop: View) {

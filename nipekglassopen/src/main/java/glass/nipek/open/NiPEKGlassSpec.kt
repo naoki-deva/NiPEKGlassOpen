@@ -1,3 +1,5 @@
+@file:Suppress("DEPRECATION") // Keep the legacy constructor, copy, and DSL paths working.
+
 package glass.nipek.open
 
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -46,17 +48,32 @@ object NiPEKGlassWeight {
 }
 
 /**
- * Foreground contrast adaptation mode for content placed on top of a NiPEK Glass surface.
+ * Foreground color presets. Legacy material APIs also use this to select the base color.
  */
 enum class NiPEKGlassContrast {
-    /** Automatically adapts surface veil and rim contrast to keep foreground legible. */
+    /** Uses the theme for foreground color and the local backdrop for the material. */
     Auto,
     /** Optimized for light surfaces / dark foreground text and icons. */
     Light,
     /** Optimized for dark surfaces / light foreground text and icons. */
     Dark,
-    /** Pure optical pass-through without extra contrast veil adjustment. */
+    /** Uses the theme for foreground color and a light veil in legacy material APIs. */
     Neutral
+}
+
+/** Controls the base color of the glass material. */
+@Immutable
+sealed interface NiPEKGlassBaseColor {
+    /** Uses the average brightness of the backdrop behind this surface. */
+    data object System : NiPEKGlassBaseColor
+
+    /** Applies [color] to the glass. Its alpha scales the material's tint strength. */
+    @Immutable
+    data class Tinted(val color: Color) : NiPEKGlassBaseColor {
+        init {
+            require(color != Color.Unspecified) { "A tinted glass base requires a specified color." }
+        }
+    }
 }
 
 /**
@@ -71,10 +88,9 @@ enum class NiPEKGlassContrast {
  * @property frost Background diffusion / frosted blur degree, called "Flost" in NiPEK docs and "Frost" in Figma (default `12f`).
  * @property splay Optical effect spread inside the surface boundary (default `0f`).
  * @property weight Optical glass weight scaling surface mass, specular edge weight, and scattering presence (default `1.0f`).
- * @property tint Optional surface tint color; [Color.Unspecified] adapts automatically.
- * @property tintAlpha Optional override for surface scattering veil alpha (`0f..1f`); [Float.NaN] computes it from [frost] and [weight].
+ * @property baseColor Base color mode. Omit it to use [NiPEKGlassBaseColor.System] with default
+ *   legacy arguments. An explicit mode takes precedence over all legacy base-color settings.
  * @property specularBorderWidth Optional override for the directional specular rim width in dp; [Dp.Unspecified] derives it from [weight] and [depth].
- * @property contrastMode Foreground legibility / theme adaptation strategy.
  */
 @Immutable
 data class NiPEKGlassSpec(
@@ -86,11 +102,53 @@ data class NiPEKGlassSpec(
     val frost: Float = NiPEKGlassDefaults.FROST,
     val splay: Float = NiPEKGlassDefaults.SPLAY,
     val weight: Float = NiPEKGlassDefaults.WEIGHT,
+    @Deprecated("Set baseColor to NiPEKGlassBaseColor.Tinted(color) to color the material.")
     val tint: Color = Color.Unspecified,
+    @Deprecated("Use the alpha channel of NiPEKGlassBaseColor.Tinted to scale tint strength.")
     val tintAlpha: Float = Float.NaN,
     val specularBorderWidth: Dp = Dp.Unspecified,
-    val contrastMode: NiPEKGlassContrast = NiPEKGlassContrast.Auto
+    @Deprecated("Use baseColor for the material and contentColor for foreground color.")
+    val contrastMode: NiPEKGlassContrast = NiPEKGlassContrast.Auto,
+    val baseColor: NiPEKGlassBaseColor? = null
 ) {
+    @Deprecated("Binary compatibility", level = DeprecationLevel.HIDDEN)
+    constructor(
+        lightAngle: Float = NiPEKGlassDefaults.LIGHT_ANGLE,
+        lightIntensity: Float = NiPEKGlassDefaults.LIGHT_INTENSITY,
+        refraction: Float = NiPEKGlassDefaults.REFRACTION,
+        depth: Float = NiPEKGlassDefaults.DEPTH,
+        dispersion: Float = NiPEKGlassDefaults.DISPERSION,
+        frost: Float = NiPEKGlassDefaults.FROST,
+        splay: Float = NiPEKGlassDefaults.SPLAY,
+        weight: Float = NiPEKGlassDefaults.WEIGHT,
+        tint: Color = Color.Unspecified,
+        tintAlpha: Float = Float.NaN,
+        specularBorderWidth: Dp = Dp.Unspecified,
+        contrastMode: NiPEKGlassContrast = NiPEKGlassContrast.Auto
+    ) : this(
+        lightAngle, lightIntensity, refraction, depth, dispersion, frost, splay, weight,
+        tint, tintAlpha, specularBorderWidth, contrastMode, baseColor = null
+    )
+
+    @Deprecated("Binary compatibility", level = DeprecationLevel.HIDDEN)
+    fun copy(
+        lightAngle: Float = this.lightAngle,
+        lightIntensity: Float = this.lightIntensity,
+        refraction: Float = this.refraction,
+        depth: Float = this.depth,
+        dispersion: Float = this.dispersion,
+        frost: Float = this.frost,
+        splay: Float = this.splay,
+        weight: Float = this.weight,
+        tint: Color = this.tint,
+        tintAlpha: Float = this.tintAlpha,
+        specularBorderWidth: Dp = this.specularBorderWidth,
+        contrastMode: NiPEKGlassContrast = this.contrastMode
+    ): NiPEKGlassSpec = copy(
+        lightAngle, lightIntensity, refraction, depth, dispersion, frost, splay, weight,
+        tint, tintAlpha, specularBorderWidth, contrastMode, baseColor = this.baseColor
+    )
+
     /**
      * NiPEK Design System documentation alias for [frost].
      */
@@ -232,9 +290,14 @@ class NiPEKGlassScope internal constructor(
     var depth: Float = initialSpec.depth
     var dispersion: Float = initialSpec.dispersion
     var splay: Float = initialSpec.splay
+    /** See [NiPEKGlassSpec.baseColor]. */
+    var baseColor: NiPEKGlassBaseColor? = initialSpec.baseColor
+    @Deprecated("Set baseColor to NiPEKGlassBaseColor.Tinted(color) to color the material.")
     var tint: Color = initialSpec.tint
+    @Deprecated("Use the alpha channel of NiPEKGlassBaseColor.Tinted to scale tint strength.")
     var tintAlpha: Float = initialSpec.tintAlpha
     var specularBorderWidth: Dp = initialSpec.specularBorderWidth
+    @Deprecated("Use baseColor for the material and contentColor for foreground color.")
     var contrastMode: NiPEKGlassContrast = initialSpec.contrastMode
 
     fun toSpec(): NiPEKGlassSpec = NiPEKGlassSpec(
@@ -249,6 +312,7 @@ class NiPEKGlassScope internal constructor(
         tint = tint,
         tintAlpha = tintAlpha,
         specularBorderWidth = specularBorderWidth,
-        contrastMode = contrastMode
+        contrastMode = contrastMode,
+        baseColor = baseColor
     )
 }

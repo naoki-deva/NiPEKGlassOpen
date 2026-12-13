@@ -33,6 +33,7 @@ dependencies {
   - **Light angle** (`-45°` default) & **Light intensity** (`80%` default): Consistent directional specular rim highlight and opposing internal reflection.
   - **Flost / Frost** (`12` default): Background diffusion (`RenderEffect.createBlurEffect`) that never blurs foreground text or icons.
   - **Splay** (`0` default): Controlled internal optical spread.
+  - **Adaptive base color**: Each glass surface uses the brightness directly behind it to blend from pure black to pure white, or applies a fixed tint.
 - **Shape-Agnostic**: Works on circles, pills, rounded cards, asymmetric sheets, buttons, and text badges without forcing circle/pill contours.
 - **Multi-layer Hierarchy**: Supports screen-wide consistent `lightAngle` via `LocalNiPEKGlassSpec` while varying `frost`/`flost` across layers (including the 3-layer `NiPEKGlassNavigationBar`).
 
@@ -120,6 +121,34 @@ Box(glass) {
 
 `NiPEKGlassSurface` is also available when you need a container with content padding and alignment.
 
+### Base color
+
+The default `NiPEKGlassBaseColor.System` estimates average brightness behind each glass surface. The base is pure black over dark areas and pure white over bright areas, with a smooth transition across midtones. Compose and Android Views use the same GPU shader. It samples five fixed points in the existing backdrop texture and responds to scrolling and background changes as they are drawn. For standalone surfaces or empty backdrop samples, the theme supplies the fallback shade.
+
+Use `NiPEKGlassBaseColor.Tinted(color)` for a fixed color. The color's alpha scales the strength of the tint. Foreground text and icons use the component's `contentColor` or their own color settings.
+
+```kotlin
+val tintedSpec = NiPEKGlassSpec.Default.copy(
+    baseColor = NiPEKGlassBaseColor.Tinted(Color(0xB370A4FF))
+)
+val tintedModifier = Modifier.nipekGlass(tintedSpec)
+val adaptiveModifier = Modifier.nipekGlass {
+    baseColor = NiPEKGlassBaseColor.System
+}
+```
+
+Pass the same `spec` to surfaces, buttons, and their variants. For the navigation bar, set `baseSpec` and `selectedSpec` on its style. For `NiPEKGlassText` and `NiPEKGlassTextBadge`, supply the spec through `NiPEKGlassProvider` or `NiPEKGlassBackdrop`.
+
+The old `tint`, `tintAlpha`, and material `contrastMode` settings are deprecated. Existing values are honored when `baseColor` is omitted. An explicit `baseColor` takes precedence over legacy material settings.
+
+### System accessibility
+
+NiPEK Glass follows Android accessibility settings automatically. The library listens for changes while components are in use.
+
+- When the system animation scale is zero, buttons give immediate feedback at their resting size. Navigation selection and expansion update without a transition. Loading buttons show a static indicator and keep their loading announcement.
+- A system color contrast above the default switches Compose and Android View glass to opaque surfaces. The fill uses black or white to contrast with an explicit foreground color or the first visible Android View text label. When the foreground is unspecified, the fill uses a neutral gray that contrasts with both pure black and pure white. Library controls use outlines to show press, focus, and navigation selection.
+- On Android 16 and later, the system outline text setting renders `NiPEKGlassText` as regular Android text without a refractive mask, so text outlines can be drawn by the platform. Text sizing follows the system font scale.
+
 ## Android View / XML Usage
 
 ```xml
@@ -130,6 +159,7 @@ Box(glass) {
     android:layout_height="120dp"
     app:nipekFrost="12"
     app:nipekWeight="1.0"
+    app:nipekBaseColor="system"
     app:nipekCornerRadius="20dp">
 
     <TextView
@@ -138,6 +168,8 @@ Box(glass) {
         android:text="Sharp Foreground Text" />
 </glass.nipek.open.view.NiPEKGlassLayout>
 ```
+
+Omit `app:nipekBaseColor` for the default adaptive mode, or supply a color value or resource such as `app:nipekBaseColor="#B370A4FF"` for a fixed tint. This attribute replaces `app:nipekTintColor`. In Kotlin, set `spec` or use `view.updateSpec { baseColor = NiPEKGlassBaseColor.System }`.
 
 ## Releasing
 

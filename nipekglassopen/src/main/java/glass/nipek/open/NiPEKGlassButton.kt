@@ -4,6 +4,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -52,6 +53,8 @@ private val ButtonReleaseSpring = spring<Float>(
  *
  * Uses a single spring-driven progress value to synchronize scale compression, optical depth
  * response, and specular highlight intensity with minimal animation overhead.
+ * For base color, use an overload accepting [NiPEKGlassSpec]. [tint] and [contrastMode] are
+ * legacy material arguments. Use [contentColor] to set the foreground color.
  */
 @Composable
 fun NiPEKGlassButton(
@@ -88,7 +91,8 @@ fun NiPEKGlassButton(
             splay = splay,
             weight = weight,
             tint = tint,
-            contrastMode = contrastMode
+            contrastMode = contrastMode,
+            baseColor = inheritedBaseColor(tint, contrastMode)
         ),
         onClick = onClick,
         modifier = modifier,
@@ -209,6 +213,7 @@ internal fun NiPEKGlassActionButton(
     val isFocused by interactions.collectIsFocusedAsState()
     val interactive = enabled && !loading
     val motion = nipekMotionEnabled(reduceMotion)
+    val highContrast = rememberGlassAccessibility().highContrast
     val pressing = interactive && isPressed
     val progress by animateFloatAsState(
         targetValue = if (pressing) 1f else 0f,
@@ -220,9 +225,10 @@ internal fun NiPEKGlassActionButton(
         label = "nipek_button_press"
     )
     val normalizedSpec = remember(spec) { spec.forRendering() }
-    val surfaceSpec = remember(normalizedSpec, enabled, isFocused) {
+    val staticPress = !motion && pressing
+    val surfaceSpec = remember(normalizedSpec, enabled, isFocused, motion, staticPress) {
         derivedStateOf {
-            val opticalPress = progress.coerceIn(0f, 1f)
+            val opticalPress = if (motion) progress.coerceIn(0f, 1f) else if (staticPress) 1f else 0f
             if (enabled && !isFocused && opticalPress == 0f) normalizedSpec
             else normalizedSpec.copy(
                 lightIntensity = if (enabled) {
@@ -234,8 +240,18 @@ internal fun NiPEKGlassActionButton(
             ).forRendering()
         }
     }
-    val baseContentColor = resolveNiPEKContentColor(contentColor, spec.contrastMode)
-    val resolvedContentColor = if (enabled) baseContentColor else baseContentColor.copy(alpha = baseContentColor.alpha * 0.6f)
+    val baseContentColor = resolveNiPEKContentColor(contentColor, spec, highContrast)
+    val resolvedContentColor = when {
+        highContrast -> baseContentColor.copy(alpha = if (enabled) 1f else 0.65f)
+        enabled -> baseContentColor
+        else -> baseContentColor.copy(alpha = baseContentColor.alpha * 0.6f)
+    }
+    val rim = if (highContrast) {
+        val width = if (pressing || isFocused) 3.dp else 1.dp
+        Modifier.border(width, resolvedContentColor, shape)
+    } else {
+        overlay
+    }
     val loadingState = if (loading) stringResource(R.string.nipek_glass_loading) else null
 
     CompositionLocalProvider(
@@ -266,9 +282,10 @@ internal fun NiPEKGlassActionButton(
                     shape = shape,
                     height = Dp.Unspecified,
                     width = width,
-                    animatedSpec = surfaceSpec
+                    animatedSpec = surfaceSpec,
+                    contentColor = contentColor
                 )
-                .then(overlay)
+                .then(rim)
                 .padding(contentPadding),
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically

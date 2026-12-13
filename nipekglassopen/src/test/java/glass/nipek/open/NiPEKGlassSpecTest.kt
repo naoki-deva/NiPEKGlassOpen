@@ -35,7 +35,7 @@ class NiPEKGlassSpecTest {
             weight = NiPEKGlassWeight.Heavy
             flost = 22f
             shape = CircleShape
-            tint = Color.Cyan
+            baseColor = NiPEKGlassBaseColor.Tinted(Color.Cyan)
         }
         val spec = scope.toSpec()
         assertEquals(56.dp, scope.height)
@@ -44,7 +44,7 @@ class NiPEKGlassSpecTest {
         assertEquals(NiPEKGlassWeight.Heavy, spec.weight, 0.001f)
         assertEquals(22f, spec.frost, 0.001f)
         assertEquals(22f, spec.flost, 0.001f)
-        assertEquals(Color.Cyan, spec.tint)
+        assertEquals(NiPEKGlassBaseColor.Tinted(Color.Cyan), spec.baseColor)
     }
 
     @Test
@@ -94,9 +94,26 @@ class NiPEKGlassSpecTest {
     }
 
     @Test
+    @Suppress("DEPRECATION")
     fun tintResolutionUsesExplicitColorAndAlpha() {
         val spec = NiPEKGlassSpec(tint = Color(0.2f, 0.4f, 0.6f, 1f), tintAlpha = 0.3f)
         assertEquals(spec.tint, NiPEKGlassShaderEngine.resolveBaseTintColor(spec, isSystemDark = false))
         assertEquals(0.3f, NiPEKGlassShaderEngine.resolveTintAlpha(spec, isSystemDark = false), 0.001f)
+    }
+
+    @Test
+    fun explicitBaseColorTakesPrecedenceOverLegacySettings() {
+        val legacy = NiPEKGlassSpec(tint = Color.Green, tintAlpha = 0f, contrastMode = NiPEKGlassContrast.Dark)
+        val system = legacy.copy(baseColor = NiPEKGlassBaseColor.System)
+        val color = Color.Blue.copy(alpha = 0.5f)
+        val tinted = legacy.copy(baseColor = NiPEKGlassBaseColor.Tinted(color))
+
+        assertTrue(NiPEKGlassShaderEngine.usesAdaptiveBase(NiPEKGlassSpec.Default))
+        assertTrue(NiPEKGlassShaderEngine.usesAdaptiveBase(system))
+        assertTrue(!NiPEKGlassShaderEngine.usesAdaptiveBase(tinted))
+        assertEquals(color, NiPEKGlassShaderEngine.resolveBaseTintColor(tinted, isSystemDark = true))
+        val systemAlpha = NiPEKGlassShaderEngine.resolveTintAlpha(system, isSystemDark = false)
+        assertTrue(systemAlpha > 0f)
+        assertEquals(systemAlpha * 0.5f, NiPEKGlassShaderEngine.resolveTintAlpha(tinted, isSystemDark = true), 0.001f)
     }
 }

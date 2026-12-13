@@ -41,6 +41,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import kotlin.math.abs
 
 class NiPEKGlassComponentsTest {
     @get:Rule
@@ -189,6 +190,75 @@ class NiPEKGlassComponentsTest {
         compose.waitUntil(timeoutMillis = 4_000) { bar.fetchSemanticsNode().boundsInRoot.width == collapsed.width }
         compose.onNodeWithContentDescription("Settings").assertIsSelected()
         compose.runOnIdle { assertEquals(2, selections) }
+    }
+
+    @Test
+    fun navigationIndicatorTracksTheFingerAndSettlesFromTheReleasePosition() {
+        var selected by mutableIntStateOf(0)
+        val clear = NiPEKGlassSpec(lightIntensity = 0f, tintAlpha = 0f)
+        compose.setContent {
+            Box(
+                Modifier.fillMaxSize().background(Color.White),
+                contentAlignment = Alignment.Center
+            ) {
+                NiPEKGlassNavigationBar(
+                    items = listOf(
+                        NiPEKGlassNavItem("Home") {},
+                        NiPEKGlassNavItem("Search") {},
+                        NiPEKGlassNavItem("Settings") {}
+                    ),
+                    selectedIndex = selected,
+                    onSelect = { selected = it },
+                    modifier = Modifier.testTag("navigation"),
+                    style = NiPEKGlassNavigationBarStyle(
+                        baseSpec = clear,
+                        selectedSpec = clear.copy(tint = Color.Red, tintAlpha = 0.65f)
+                    )
+                )
+            }
+        }
+
+        val bar = compose.onNodeWithTag("navigation")
+        fun indicatorCenterX(): Float {
+            val bounds = bar.fetchSemanticsNode().boundsInRoot
+            val pixels = bar.captureToImage().toPixelMap()
+            val middle = pixels.height / 2
+            val tinted = (0 until pixels.width).filter { x ->
+                val color = pixels[x, middle]
+                color.red - color.green > 0.25f
+            }
+            assertTrue("The indicator should be visible", tinted.isNotEmpty())
+            return bounds.left + (tinted.first() + tinted.last()) / 2f
+        }
+
+        val compactWidth = bar.fetchSemanticsNode().boundsInRoot.width
+        bar.performTouchInput { down(center) }
+        compose.waitUntil(timeoutMillis = 4_000) {
+            bar.fetchSemanticsNode().boundsInRoot.width > compactWidth
+        }
+        compose.mainClock.advanceTimeBy(1_000)
+        val expanded = bar.fetchSemanticsNode().boundsInRoot
+        val fingerX = expanded.width * 0.74f
+        bar.performTouchInput { moveTo(Offset(fingerX, center.y)) }
+        val draggedCenter = indicatorCenterX()
+        assertEquals(expanded.left + fingerX, draggedCenter, 2f)
+        compose.onNodeWithContentDescription("Home").assertIsSelected()
+
+        compose.mainClock.autoAdvance = false
+        try {
+            bar.performTouchInput { up() }
+            repeat(2) {
+                compose.mainClock.advanceTimeByFrame()
+                val center = indicatorCenterX()
+                assertTrue(
+                    "The indicator jumped away from the release position: $center",
+                    abs(center - draggedCenter) < expanded.width * 0.08f
+                )
+            }
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        compose.onNodeWithContentDescription("Settings").assertIsSelected()
     }
 
     @Test
